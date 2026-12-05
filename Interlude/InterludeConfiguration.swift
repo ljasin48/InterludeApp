@@ -4,6 +4,7 @@ struct InterludeConfiguration: View {
     @Binding var interlude: SavedInterlude
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dismiss) private var dismiss
     @FocusState private var nameFocused: Bool
     @State private var showsIconPicker = false
 
@@ -13,6 +14,27 @@ struct InterludeConfiguration: View {
                 .padding(16)
                 .frame(maxWidth: 880)
                 .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            Button {
+                nameFocused = false
+                dismiss()
+            } label: {
+                Text("Save")
+                    .font(.headline)
+                    .foregroundStyle(colorScheme == .dark ? DaylightTheme.deepSea : .white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 16)
+                    .background(
+                        colorScheme == .dark ? DaylightTheme.detailColor(interlude.tint, for: .dark) : interlude.tint,
+                        in: RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    )
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 16)
+            .accessibilityLabel("Save")
         }
         .presentationCornerRadius(22)
         .presentationBackground {
@@ -28,7 +50,7 @@ struct InterludeConfiguration: View {
 
     private var editor: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .center, spacing: 12) {
+            HStack(alignment: .top, spacing: 12) {
                 Button {
                     nameFocused = false
                     showsIconPicker = true
@@ -38,14 +60,19 @@ struct InterludeConfiguration: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Choose icon")
 
-                nameField
+                VStack(alignment: .leading, spacing: 2) {
+                    nameField
+                    Text(scheduleDescription)
+                        .font(.subheadline)
+                        .foregroundStyle(DaylightTheme.detailColor(interlude.tint, for: colorScheme))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
 
             appearanceControls
 
-            Stepper(value: $interlude.repeatMinutes, in: 1...180) {
-                Text(InterludeSchedule.everyPhrase(interlude.repeatMinutes))
-            }
+            intervalControls
         }
     }
 
@@ -98,6 +125,93 @@ struct InterludeConfiguration: View {
                 }
             }
         }
+    }
+
+    private var intervalControls: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            intervalSlider("Hours", value: repeatHoursSlider, range: 0...Double(InterludeSchedule.maxHours), step: 1)
+            intervalSlider("Minutes", value: repeatMinutesSlider, range: minuteSliderRange, step: Double(InterludeSchedule.minuteStep))
+            intervalSlider(
+                "Start",
+                value: startChoice,
+                range: 0...Double(55 / InterludeSchedule.minuteStep + 1),
+                step: 1,
+                valueText: interlude.startMinute.map { String(format: ":%02d", $0) } ?? "Now"
+            )
+        }
+    }
+
+    private func intervalSlider(
+        _ title: String,
+        value: Binding<Double>,
+        range: ClosedRange<Double>,
+        step: Double,
+        valueText: String? = nil
+    ) -> some View {
+        let shown = valueText ?? "\(Int(value.wrappedValue.rounded()))"
+        return HStack(spacing: 12) {
+            Text("\(title): \(shown)")
+                .font(.subheadline)
+                .foregroundStyle(DaylightTheme.detailColor(interlude.tint, for: colorScheme))
+                .frame(width: 118, alignment: .leading)
+            Slider(value: value, in: range, step: step)
+                .tint(interlude.tint)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(title)
+        .accessibilityValue(shown)
+    }
+
+    private var repeatHoursSlider: Binding<Double> {
+        Binding(
+            get: { Double(interlude.repeatMinutes / 60) },
+            set: { newValue in
+                let minutePart = interlude.repeatMinutes % 60
+                interlude.repeatMinutes = InterludeSchedule.minutes(hours: Int(newValue.rounded()), minutePart: minutePart)
+            }
+        )
+    }
+
+    private var repeatMinutesSlider: Binding<Double> {
+        Binding(
+            get: { Double(interlude.repeatMinutes % 60) },
+            set: { newValue in
+                let hours = interlude.repeatMinutes / 60
+                interlude.repeatMinutes = InterludeSchedule.minutes(hours: hours, minutePart: Int(newValue.rounded()))
+            }
+        )
+    }
+
+    private var minuteSliderRange: ClosedRange<Double> {
+        let start = interlude.repeatMinutes >= 60 ? 0 : InterludeSchedule.minuteStep
+        return Double(start)...55
+    }
+
+    private var startChoice: Binding<Double> {
+        Binding(
+            get: {
+                guard let minute = interlude.startMinute else { return 0 }
+                return Double(minute / InterludeSchedule.minuteStep + 1)
+            },
+            set: { newValue in
+                let index = Int(newValue.rounded())
+                if index <= 0 {
+                    interlude.startMinute = nil
+                } else {
+                    interlude.startMinute = (index - 1) * InterludeSchedule.minuteStep
+                }
+            }
+        )
+    }
+
+    private var scheduleDescription: String {
+        let every = InterludeSchedule.everyPhrase(interlude.repeatMinutes)
+        guard let minute = interlude.startMinute else {
+            return "\(every), starting now"
+        }
+        let next = InterludeSchedule.nextClockMinute(minute, after: Date())
+        let time = next.formatted(date: .omitted, time: .shortened)
+        return "\(every), starting at \(time)"
     }
 
 }

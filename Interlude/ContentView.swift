@@ -113,6 +113,8 @@ struct SavedInterlude: Identifiable {
     var tintName: String
     /// Minutes between notifications.
     var repeatMinutes: Int
+    /// Minute past the hour when the interval begins. Nil starts immediately.
+    var startMinute: Int?
     var isEnabled = true
     var snoozedUntil: Date?
 
@@ -123,6 +125,7 @@ struct SavedInterlude: Identifiable {
         tint: Color,
         tintName: String = "pine",
         repeatMinutes: Int,
+        startMinute: Int? = nil,
         isEnabled: Bool = true,
         snoozedUntil: Date? = nil
     ) {
@@ -131,13 +134,14 @@ struct SavedInterlude: Identifiable {
         self.symbolName = symbolName
         self.tint = tint
         self.tintName = tintName
-        self.repeatMinutes = min(180, max(1, repeatMinutes))
+        self.repeatMinutes = InterludeSchedule.normalized(repeatMinutes)
+        self.startMinute = InterludeSchedule.normalizedStart(startMinute)
         self.isEnabled = isEnabled
         self.snoozedUntil = snoozedUntil
     }
 
     var detail: String {
-        InterludeSchedule.everyPhrase(repeatMinutes)
+        InterludeSchedule.phrase(every: repeatMinutes, startingAt: startMinute)
     }
 
     func isSnoozed(at date: Date) -> Bool {
@@ -168,10 +172,144 @@ struct SavedInterlude: Identifiable {
 }
 
 enum InterludeSchedule {
+    static let minuteStep = 5
+    static let maxHours = 23
+
+    static func minutes(hours: Int, minutePart: Int) -> Int {
+        let hours = min(maxHours, max(0, hours))
+        let snapped = Int((Double(minutePart) / Double(minuteStep)).rounded()) * minuteStep
+        if snapped >= 60 {
+            let extraHours = snapped / 60
+            if hours + extraHours > maxHours {
+                return maxHours * 60 + 55
+            }
+            return compose(hours: hours + extraHours, minutePart: snapped % 60)
+        }
+        return compose(hours: hours, minutePart: snapped)
+    }
+
+    static func normalized(_ minutes: Int) -> Int {
+        let capped = max(0, minutes)
+        return self.minutes(hours: capped / 60, minutePart: capped % 60)
+    }
+
     static func everyPhrase(_ minutes: Int) -> String {
-        if minutes == 1 { return "Every minute" }
-        if minutes == 60 { return "Every hour" }
-        return "Every \(minutes) min"
+        let hours = minutes / 60
+        let minutePart = minutes % 60
+        if hours == 0 {
+            if minutePart == 1 { return "Every minute" }
+            return "Every \(minutePart) min"
+        }
+        if minutePart == 0 {
+            return hours == 1 ? "Every hour" : "Every \(hours) hours"
+        }
+        let hourText = hours == 1 ? "1 hr" : "\(hours) hr"
+        return "Every \(hourText) \(minutePart) min"
+    }
+
+    static func phrase(every minutes: Int, startingAt startMinute: Int?) -> String {
+        let base = everyPhrase(minutes)
+        guard let startMinute else { return base }
+        return "\(base) at :\(String(format: "%02d", startMinute))"
+    }
+
+    static func normalizedStart(_ minute: Int?) -> Int? {
+        guard let minute else { return nil }
+        let snapped = Int((Double(minute) / Double(minuteStep)).rounded()) * minuteStep
+        if snapped >= 60 { return 0 }
+        return min(55, max(0, snapped))
+    }
+
+    struct ClockMark: Hashable {
+        var hour: Int?
+        var minute: Int
+    }
+
+    /// Clock times that repeat every day. Nil when the interval does not land on the same times each day.
+    static func dailyMarks(intervalMinutes: Int, startMinute: Int) -> [ClockMark]? {
+        let interval = max(intervalMinutes, 1)
+        let day = 1440
+        guard day % interval == 0 else { return nil }
+        var hoursByMinute: [Int: Set<Int>] = [:]
+        for step in 0..<(day / interval) {
+            let total = (startMinute + step * interval) % day
+            hoursByMinute[total % 60, default: []].insert(total / 60)
+        }
+        var marks: [ClockMark] = []
+        for minute in hoursByMinute.keys.sorted() {
+            let hours = hoursByMinute[minute] ?? []
+            if hours.count == 24 {
+                marks.append(ClockMark(hour: nil, minute: minute))
+            } else {
+                for hour in hours.sorted() {
+                    marks.append(ClockMark(hour: hour, minute: minute))
+                }
+            }
+        }
+        return marks
+    }
+
+    static func upcomingFires(startMinute: Int, intervalMinutes: Int, after date: Date, count: Int, calendar: Calendar = .current) -> [Date] {
+        guard count > 0 else { return [] }
+        let interval = TimeInterval(max(intervalMinutes, 1) * 60)
+        var next = nextClockMinute(startMinute, after: date, calendar: calendar)
+        var fires: [Date] = []
+        fires.reserveCapacity(count)
+        for _ in 0..<count {
+            fires.append(next)
+            next = next.addingTimeInterval(interval)
+        }
+        return fires
+    }
+
+    /// The next time the clock shows this minute past the hour.
+    static func nextClockMinute(_ minute: Int, after date: Date, calendar: Calendar = .current) -> Date {
+        let minute = min(59, max(0, minute))
+        let parts = calendar.dateComponents([.year, .month, .day, .hour], from: date)
+        var target = DateComponents()
+        target.year = parts.year
+        target.month = parts.month
+        target.day = parts.day
+        target.hour = parts.hour
+        target.minute = minute
+        target.second = 0
+        let thisHour = calendar.date(from: target) ?? date
+        if thisHour > date {
+            return thisHour
+        }
+        return calendar.date(byAdding: .hour, value: 1, to: thisHour) ?? thisHour.addingTimeInterval(3600)
+    }
+
+    static func soonest(_ marks: [ClockMark], after date: Date, calendar: Calendar = .current) -> Date? {
+        marks.map { nextOccurrence($0, after: date, calendar: calendar) }.min()
+    }
+
+    private static func nextOccurrence(_ mark: ClockMark, after date: Date, calendar: Calendar = .current) -> Date {
+        guard let hour = mark.hour else {
+            return nextClockMinute(mark.minute, after: date, calendar: calendar)
+        }
+        let parts = calendar.dateComponents([.year, .month, .day], from: date)
+        var target = DateComponents()
+        target.year = parts.year
+        target.month = parts.month
+        target.day = parts.day
+        target.hour = hour
+        target.minute = mark.minute
+        target.second = 0
+        let today = calendar.date(from: target) ?? date
+        if today > date {
+            return today
+        }
+        return calendar.date(byAdding: .day, value: 1, to: today) ?? today.addingTimeInterval(86400)
+    }
+
+    private static func compose(hours: Int, minutePart: Int) -> Int {
+        var hours = min(maxHours, max(0, hours))
+        var minutePart = min(55, max(0, minutePart))
+        if hours == 0, minutePart == 0 {
+            minutePart = minuteStep
+        }
+        return hours * 60 + minutePart
     }
 
     static func clock(_ seconds: TimeInterval) -> String {
@@ -216,7 +354,7 @@ enum InterludeLibrary {
         InterludeTemplate(name: "Stand up", symbolName: "figure.walk", tintName: "leaf", repeatMinutes: 45),
         InterludeTemplate(name: "Take a break", symbolName: "cup.and.saucer", tintName: "amber", repeatMinutes: 60),
         InterludeTemplate(name: "Look away", symbolName: "eye", tintName: "sky", repeatMinutes: 20),
-        InterludeTemplate(name: "Breathing", symbolName: "lungs", tintName: "lilac", repeatMinutes: 60),
+        InterludeTemplate(name: "Breathe", symbolName: "lungs", tintName: "lilac", repeatMinutes: 60),
         InterludeTemplate(name: "Drink water", symbolName: "drop.fill", tintName: "water", repeatMinutes: 60),
         InterludeTemplate(name: "Stretch", symbolName: "figure.flexibility", tintName: "rose", repeatMinutes: 30),
     ]
@@ -299,10 +437,12 @@ struct ContentView: View {
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active {
                     openAddIfRequested()
+                    InterludeNotifications.sync(interludes)
                 }
             }
             .onAppear {
                 openAddIfRequested()
+                InterludeNotifications.sync(interludes)
             }
         }
     }
@@ -381,7 +521,8 @@ struct ContentView: View {
     private var libraryToken: String {
         interludes.map { interlude in
             let snooze = interlude.snoozedUntil?.timeIntervalSince1970 ?? 0
-            return "\(interlude.id)|\(interlude.name)|\(interlude.symbolName)|\(interlude.tintName)|\(interlude.repeatMinutes)|\(interlude.isEnabled)|\(snooze)"
+            let start = interlude.startMinute.map(String.init) ?? "now"
+            return "\(interlude.id)|\(interlude.name)|\(interlude.symbolName)|\(interlude.tintName)|\(interlude.repeatMinutes)|\(start)|\(interlude.isEnabled)|\(snooze)"
         }.joined(separator: ";")
     }
 
@@ -729,7 +870,7 @@ private struct SwipeToRemoveModifier: ViewModifier {
 #Preview("With interludes") {
     ContentView(previewInterludes: [
         SavedInterlude(name: "Look away", symbolName: "eye", tint: DaylightTheme.sky, tintName: "sky", repeatMinutes: 20),
-        SavedInterlude(name: "Breathing", symbolName: "lungs", tint: DaylightTheme.lilac, tintName: "lilac", repeatMinutes: 60),
+        SavedInterlude(name: "Breathe", symbolName: "lungs", tint: DaylightTheme.lilac, tintName: "lilac", repeatMinutes: 60),
         SavedInterlude(name: "Take a break", symbolName: "cup.and.saucer", tint: DaylightTheme.amber, tintName: "amber", repeatMinutes: 60),
     ])
 }

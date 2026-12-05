@@ -35,8 +35,29 @@ enum InterludeNotifications {
         keep: inout Set<String>,
         center: UNUserNotificationCenter
     ) {
-        let interval = TimeInterval(max(interlude.repeatMinutes, 1) * 60)
+        let intervalMinutes = max(interlude.repeatMinutes, 1)
+        let interval = TimeInterval(intervalMinutes * 60)
         let identifier = identifier(for: interlude.id)
+        if let startMinute = interlude.startMinute {
+            let earliest = interlude.isSnoozed(at: now) ? (interlude.snoozedUntil ?? now) : now
+            let startAt = InterludeSchedule.nextClockMinute(startMinute, after: earliest)
+            let marks = InterludeSchedule.dailyMarks(intervalMinutes: intervalMinutes, startMinute: startMinute)
+            let marksMatchStart = marks.flatMap { InterludeSchedule.soonest($0, after: earliest) }
+                .map { abs($0.timeIntervalSince(startAt)) < 2 } ?? false
+            if !interlude.isSnoozed(at: now), let marks, marks.count <= slots, marksMatchStart {
+                scheduleMarks(marks, for: interlude, identifier: identifier, pending: pending, keep: &keep, center: center)
+                return
+            }
+            let fires = InterludeSchedule.upcomingFires(
+                startMinute: startMinute,
+                intervalMinutes: intervalMinutes,
+                after: earliest,
+                count: slots
+            )
+            scheduleFires(fires, for: interlude, identifier: identifier, pending: pending, keep: &keep, center: center)
+            return
+        }
+
         guard interlude.isSnoozed(at: now), let until = interlude.snoozedUntil else {
             if let existing = pending.first(where: { $0.identifier == identifier }),
                matchesRepeating(existing, name: interlude.name, body: interlude.detail, seconds: interval) {
@@ -53,19 +74,77 @@ enum InterludeNotifications {
         if next.timeIntervalSince(now) < 1 {
             next = now.addingTimeInterval(interval)
         }
+        var fires: [Date] = []
         for index in 0..<slots {
-            let fire = next.addingTimeInterval(interval * Double(index))
+            fires.append(next.addingTimeInterval(interval * Double(index)))
+        }
+        scheduleFires(fires, for: interlude, identifier: identifier, pending: pending, keep: &keep, center: center)
+    }
+
+    private static func scheduleMarks(
+        _ marks: [InterludeSchedule.ClockMark],
+        for interlude: SavedInterlude,
+        identifier: String,
+        pending: [UNNotificationRequest],
+        keep: inout Set<String>,
+        center: UNUserNotificationCenter
+    ) {
+        for mark in marks {
+            let id = markIdentifier(identifier, mark: mark)
+            if let existing = pending.first(where: { $0.identifier == id }),
+               matchesMark(existing, mark: mark, name: interlude.name, body: interlude.detail) {
+                keep.insert(id)
+                continue
+            }
+            var components = DateComponents()
+            components.calendar = Calendar.current
+            if let hour = mark.hour {
+                components.hour = hour
+            }
+            components.minute = mark.minute
+            components.second = 0
+            let trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: true)
+            center.add(UNNotificationRequest(identifier: id, content: content(for: interlude), trigger: trigger))
+            keep.insert(id)
+        }
+    }
+
+    private static func scheduleFires(
+        _ fires: [Date],
+        for interlude: SavedInterlude,
+        identifier: String,
+        pending: [UNNotificationRequest],
+        keep: inout Set<String>,
+        center: UNUserNotificationCenter
+    ) {
+        for (index, fire) in fires.enumerated() {
             let id = "\(identifier).\(index)"
             if let existing = pending.first(where: { $0.identifier == id }),
                matchesFire(existing, at: fire, name: interlude.name, body: interlude.detail) {
                 keep.insert(id)
                 continue
             }
-            let delay = max(1, fire.timeIntervalSince(now))
+            let delay = max(1, fire.timeIntervalSinceNow)
             let trigger = UNTimeIntervalNotificationTrigger(timeInterval: delay, repeats: false)
             center.add(UNNotificationRequest(identifier: id, content: content(for: interlude), trigger: trigger))
             keep.insert(id)
         }
+    }
+
+    private static func markIdentifier(_ identifier: String, mark: InterludeSchedule.ClockMark) -> String {
+        if let hour = mark.hour {
+            return "\(identifier).h\(hour)m\(mark.minute)"
+        }
+        return "\(identifier).m\(mark.minute)"
+    }
+
+    private static func matchesMark(_ request: UNNotificationRequest, mark: InterludeSchedule.ClockMark, name: String, body: String) -> Bool {
+        guard let trigger = request.trigger as? UNCalendarNotificationTrigger, trigger.repeats else { return false }
+        let components = trigger.dateComponents
+        return components.hour == mark.hour
+            && components.minute == mark.minute
+            && request.content.title == name
+            && request.content.body == body
     }
 
     private static func matchesRepeating(_ request: UNNotificationRequest, name: String, body: String, seconds: TimeInterval) -> Bool {

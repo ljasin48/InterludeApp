@@ -8,6 +8,7 @@ struct InterludeRecord: Codable, Identifiable {
     var tintName: String
     var detail: String
     var repeatMinutes: Int
+    var startMinute: Int?
     var isEnabled: Bool
     var snoozedUntil: Date?
 
@@ -15,7 +16,7 @@ struct InterludeRecord: Codable, Identifiable {
     private var legacyDurationMinutes: Int?
 
     enum CodingKeys: String, CodingKey {
-        case id, name, symbolName, tintName, detail, repeatMinutes, isEnabled, snoozedUntil
+        case id, name, symbolName, tintName, detail, repeatMinutes, startMinute, isEnabled, snoozedUntil
         case legacyDurationMinutes = "durationMinutes"
     }
 
@@ -26,6 +27,7 @@ struct InterludeRecord: Codable, Identifiable {
         tintName: String,
         detail: String,
         repeatMinutes: Int,
+        startMinute: Int?,
         isEnabled: Bool,
         snoozedUntil: Date?
     ) {
@@ -35,6 +37,7 @@ struct InterludeRecord: Codable, Identifiable {
         self.tintName = tintName
         self.detail = detail
         self.repeatMinutes = repeatMinutes
+        self.startMinute = startMinute
         self.isEnabled = isEnabled
         self.snoozedUntil = snoozedUntil
     }
@@ -47,6 +50,7 @@ struct InterludeRecord: Codable, Identifiable {
         tintName = try container.decodeIfPresent(String.self, forKey: .tintName) ?? "pine"
         detail = try container.decodeIfPresent(String.self, forKey: .detail) ?? ""
         repeatMinutes = try container.decodeIfPresent(Int.self, forKey: .repeatMinutes) ?? 0
+        startMinute = try container.decodeIfPresent(Int.self, forKey: .startMinute)
         legacyDurationMinutes = try container.decodeIfPresent(Int.self, forKey: .legacyDurationMinutes)
         isEnabled = try container.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true
         snoozedUntil = try container.decodeIfPresent(Date.self, forKey: .snoozedUntil)
@@ -60,6 +64,7 @@ struct InterludeRecord: Codable, Identifiable {
         try container.encode(tintName, forKey: .tintName)
         try container.encode(detail, forKey: .detail)
         try container.encode(repeatMinutes, forKey: .repeatMinutes)
+        try container.encodeIfPresent(startMinute, forKey: .startMinute)
         try container.encode(isEnabled, forKey: .isEnabled)
         try container.encode(snoozedUntil, forKey: .snoozedUntil)
     }
@@ -67,7 +72,7 @@ struct InterludeRecord: Codable, Identifiable {
     /// Timers had no repeat, so their old length becomes the notification interval.
     var intervalMinutes: Int {
         let minutes = repeatMinutes > 0 ? repeatMinutes : (legacyDurationMinutes ?? 25)
-        return min(180, max(1, minutes))
+        return InterludeSchedule.normalized(minutes)
     }
 }
 
@@ -84,6 +89,7 @@ enum InterludeLibraryStore {
                 tintName: interlude.tintName,
                 detail: interlude.detail,
                 repeatMinutes: interlude.repeatMinutes,
+                startMinute: interlude.startMinute,
                 isEnabled: interlude.isEnabled,
                 snoozedUntil: interlude.snoozedUntil
             )
@@ -106,6 +112,7 @@ enum InterludeLibraryStore {
                 tint: DaylightTheme.color(named: record.tintName),
                 tintName: record.tintName,
                 repeatMinutes: record.intervalMinutes,
+                startMinute: record.startMinute,
                 isEnabled: record.isEnabled,
                 snoozedUntil: record.snoozedUntil.flatMap { $0 > Date() ? $0 : nil }
             )

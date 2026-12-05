@@ -93,7 +93,7 @@ struct Provider: TimelineProvider {
 
     static let samples: [WidgetInterlude] = [
         WidgetInterlude(id: UUID(), name: "Look away", symbolName: "eye", tintName: "sky", detail: "Every 20 min"),
-        WidgetInterlude(id: UUID(), name: "Breathing", symbolName: "lungs", tintName: "lilac", detail: "Every hour"),
+        WidgetInterlude(id: UUID(), name: "Breathe", symbolName: "lungs", tintName: "lilac", detail: "Every hour"),
         WidgetInterlude(id: UUID(), name: "Take a break", symbolName: "cup.and.saucer", tintName: "amber", detail: "Every hour"),
         WidgetInterlude(id: UUID(), name: "Drink water", symbolName: "drop.fill", tintName: "water", detail: "Every hour"),
         WidgetInterlude(id: UUID(), name: "Stretch", symbolName: "figure.flexibility", tintName: "rose", detail: "Every 30 min"),
