@@ -11,12 +11,16 @@ struct InterludeRecord: Codable, Identifiable {
     var startMinute: Int?
     var isEnabled: Bool
     var snoozedUntil: Date?
+    var activeWeekdays: [Int]
+    var activeStartMinutes: Int
+    var activeEndMinutes: Int
 
     /// Older libraries stored a timer length here when repeatMinutes was 0.
     private var legacyDurationMinutes: Int?
 
     enum CodingKeys: String, CodingKey {
         case id, name, symbolName, tintName, detail, repeatMinutes, startMinute, isEnabled, snoozedUntil
+        case activeWeekdays, activeStartMinutes, activeEndMinutes
         case legacyDurationMinutes = "durationMinutes"
     }
 
@@ -29,7 +33,10 @@ struct InterludeRecord: Codable, Identifiable {
         repeatMinutes: Int,
         startMinute: Int?,
         isEnabled: Bool,
-        snoozedUntil: Date?
+        snoozedUntil: Date?,
+        activeWeekdays: [Int],
+        activeStartMinutes: Int,
+        activeEndMinutes: Int
     ) {
         self.id = id
         self.name = name
@@ -40,6 +47,9 @@ struct InterludeRecord: Codable, Identifiable {
         self.startMinute = startMinute
         self.isEnabled = isEnabled
         self.snoozedUntil = snoozedUntil
+        self.activeWeekdays = activeWeekdays
+        self.activeStartMinutes = activeStartMinutes
+        self.activeEndMinutes = activeEndMinutes
     }
 
     init(from decoder: Decoder) throws {
@@ -54,6 +64,13 @@ struct InterludeRecord: Codable, Identifiable {
         legacyDurationMinutes = try container.decodeIfPresent(Int.self, forKey: .legacyDurationMinutes)
         isEnabled = try container.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true
         snoozedUntil = try container.decodeIfPresent(Date.self, forKey: .snoozedUntil)
+        if let days = try container.decodeIfPresent([Int].self, forKey: .activeWeekdays) {
+            activeWeekdays = days.filter { (1...7).contains($0) }
+        } else {
+            activeWeekdays = Array(1...7)
+        }
+        activeStartMinutes = Self.dayMinute(try container.decodeIfPresent(Int.self, forKey: .activeStartMinutes) ?? 0)
+        activeEndMinutes = Self.dayMinute(try container.decodeIfPresent(Int.self, forKey: .activeEndMinutes) ?? 0)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -67,6 +84,13 @@ struct InterludeRecord: Codable, Identifiable {
         try container.encodeIfPresent(startMinute, forKey: .startMinute)
         try container.encode(isEnabled, forKey: .isEnabled)
         try container.encode(snoozedUntil, forKey: .snoozedUntil)
+        try container.encode(activeWeekdays, forKey: .activeWeekdays)
+        try container.encode(activeStartMinutes, forKey: .activeStartMinutes)
+        try container.encode(activeEndMinutes, forKey: .activeEndMinutes)
+    }
+
+    private static func dayMinute(_ minutes: Int) -> Int {
+        ((minutes % 1440) + 1440) % 1440
     }
 
     /// Timers had no repeat, so their old length becomes the notification interval.
@@ -91,7 +115,10 @@ enum InterludeLibraryStore {
                 repeatMinutes: interlude.repeatMinutes,
                 startMinute: interlude.startMinute,
                 isEnabled: interlude.isEnabled,
-                snoozedUntil: interlude.snoozedUntil
+                snoozedUntil: interlude.snoozedUntil,
+                activeWeekdays: interlude.activeWeekdays.sorted(),
+                activeStartMinutes: interlude.activeStartMinutes,
+                activeEndMinutes: interlude.activeEndMinutes
             )
         }
         guard let data = try? JSONEncoder().encode(records) else { return }
@@ -114,7 +141,10 @@ enum InterludeLibraryStore {
                 repeatMinutes: record.intervalMinutes,
                 startMinute: record.startMinute,
                 isEnabled: record.isEnabled,
-                snoozedUntil: record.snoozedUntil.flatMap { $0 > Date() ? $0 : nil }
+                snoozedUntil: record.snoozedUntil.flatMap { $0 > Date() ? $0 : nil },
+                activeWeekdays: Set(record.activeWeekdays),
+                activeStartMinutes: record.activeStartMinutes,
+                activeEndMinutes: record.activeEndMinutes
             )
         }
     }

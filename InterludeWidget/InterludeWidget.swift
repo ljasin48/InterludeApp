@@ -9,6 +9,9 @@ struct WidgetInterlude: Decodable, Identifiable {
     var detail: String
     var isEnabled: Bool?
     var snoozedUntil: Date?
+    var activeWeekdays: Set<Int>
+    var activeStartMinutes: Int
+    var activeEndMinutes: Int
 
     init(
         id: UUID,
@@ -17,7 +20,10 @@ struct WidgetInterlude: Decodable, Identifiable {
         tintName: String,
         detail: String,
         isEnabled: Bool? = true,
-        snoozedUntil: Date? = nil
+        snoozedUntil: Date? = nil,
+        activeWeekdays: Set<Int> = [1, 2, 3, 4, 5, 6, 7],
+        activeStartMinutes: Int = 0,
+        activeEndMinutes: Int = 0
     ) {
         self.id = id
         self.name = name
@@ -26,6 +32,9 @@ struct WidgetInterlude: Decodable, Identifiable {
         self.detail = detail
         self.isEnabled = isEnabled
         self.snoozedUntil = snoozedUntil
+        self.activeWeekdays = activeWeekdays.filter { (1...7).contains($0) }
+        self.activeStartMinutes = Self.dayMinute(activeStartMinutes)
+        self.activeEndMinutes = Self.dayMinute(activeEndMinutes)
     }
 
     init(from decoder: Decoder) throws {
@@ -37,11 +46,27 @@ struct WidgetInterlude: Decodable, Identifiable {
         detail = try container.decodeIfPresent(String.self, forKey: .detail) ?? ""
         isEnabled = try container.decodeIfPresent(Bool.self, forKey: .isEnabled)
         snoozedUntil = try container.decodeIfPresent(Date.self, forKey: .snoozedUntil)
+        if let days = try container.decodeIfPresent([Int].self, forKey: .activeWeekdays) {
+            activeWeekdays = Set(days.filter { (1...7).contains($0) })
+        } else {
+            activeWeekdays = [1, 2, 3, 4, 5, 6, 7]
+        }
+        activeStartMinutes = Self.dayMinute(try container.decodeIfPresent(Int.self, forKey: .activeStartMinutes) ?? 0)
+        activeEndMinutes = Self.dayMinute(try container.decodeIfPresent(Int.self, forKey: .activeEndMinutes) ?? 0)
+    }
+
+    func isAvailable(at date: Date) -> Bool {
+        if isEnabled == false { return false }
+        if let snoozedUntil, snoozedUntil > date { return false }
+        return isInsideWindow(at: date)
     }
 
     func statusDetail(at date: Date) -> String {
         if isEnabled == false {
             return "Off \u{00B7} \(detail)"
+        }
+        if !isInsideWindow(at: date) {
+            return "Disabled \u{00B7} \(detail)"
         }
         if let snoozedUntil, snoozedUntil > date {
             return "Snoozed \u{00B7} \(detail)"
@@ -49,8 +74,54 @@ struct WidgetInterlude: Decodable, Identifiable {
         return detail
     }
 
+    func nextWindowChange(after date: Date, calendar: Calendar = .current) -> Date? {
+        let alwaysOn = activeWeekdays.count == 7 && activeStartMinutes == activeEndMinutes
+        if alwaysOn || activeWeekdays.isEmpty { return nil }
+        let day = calendar.startOfDay(for: date)
+        var soonest: Date?
+        for offset in 0..<8 {
+            guard let startDay = calendar.date(byAdding: .day, value: offset, to: day) else { continue }
+            for minutes in [activeStartMinutes, activeEndMinutes] {
+                guard let mark = calendar.date(byAdding: .minute, value: minutes, to: startDay), mark > date else { continue }
+                if let current = soonest {
+                    if mark < current { soonest = mark }
+                } else {
+                    soonest = mark
+                }
+            }
+        }
+        return soonest
+    }
+
+    private func isInsideWindow(at date: Date, calendar: Calendar = .current) -> Bool {
+        if activeWeekdays.isEmpty { return false }
+        let weekday = calendar.component(.weekday, from: date)
+        if activeStartMinutes == activeEndMinutes {
+            return activeWeekdays.contains(weekday)
+        }
+        let minuteOfDay = calendar.component(.hour, from: date) * 60 + calendar.component(.minute, from: date)
+        if activeEndMinutes > activeStartMinutes {
+            return activeWeekdays.contains(weekday)
+                && minuteOfDay >= activeStartMinutes
+                && minuteOfDay < activeEndMinutes
+        }
+        if minuteOfDay >= activeStartMinutes {
+            return activeWeekdays.contains(weekday)
+        }
+        if minuteOfDay < activeEndMinutes {
+            let previous = weekday == 1 ? 7 : weekday - 1
+            return activeWeekdays.contains(previous)
+        }
+        return false
+    }
+
+    private static func dayMinute(_ minutes: Int) -> Int {
+        ((minutes % 1440) + 1440) % 1440
+    }
+
     private enum CodingKeys: String, CodingKey {
         case id, name, symbolName, tintName, detail, isEnabled, snoozedUntil
+        case activeWeekdays, activeStartMinutes, activeEndMinutes
     }
 }
 
@@ -78,7 +149,8 @@ struct Provider: TimelineProvider {
 
     private func nextRefresh(_ interludes: [WidgetInterlude], after now: Date) -> Date {
         let fallback = Calendar.current.date(byAdding: .minute, value: 15, to: now) ?? now.addingTimeInterval(900)
-        let dates = interludes.compactMap(\.snoozedUntil).filter { $0 > now }
+        var dates = interludes.compactMap(\.snoozedUntil).filter { $0 > now }
+        dates.append(contentsOf: interludes.compactMap { $0.nextWindowChange(after: now) })
         guard let soonest = dates.min() else { return fallback }
         return min(soonest, fallback)
     }
@@ -175,6 +247,7 @@ struct InterludeWidgetEntryView: View {
             Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .opacity(interlude.isAvailable(at: entry.date) ? 1 : 0.72)
     }
 
     private func rows(_ interludes: [WidgetInterlude]) -> some View {
@@ -194,6 +267,7 @@ struct InterludeWidgetEntryView: View {
                     }
                     Spacer(minLength: 0)
                 }
+                .opacity(interlude.isAvailable(at: entry.date) ? 1 : 0.72)
             }
         }
     }

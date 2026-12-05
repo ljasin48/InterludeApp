@@ -73,6 +73,8 @@ struct InterludeConfiguration: View {
             appearanceControls
 
             intervalControls
+
+            activeHoursControls
         }
     }
 
@@ -129,6 +131,7 @@ struct InterludeConfiguration: View {
 
     private var intervalControls: some View {
         VStack(alignment: .leading, spacing: 12) {
+            sectionHeader("Frequency")
             intervalSlider("Hours", value: repeatHoursSlider, range: 0...Double(InterludeSchedule.maxHours), step: 1)
             intervalSlider("Minutes", value: repeatMinutesSlider, range: minuteSliderRange, step: Double(InterludeSchedule.minuteStep))
             intervalSlider(
@@ -139,6 +142,12 @@ struct InterludeConfiguration: View {
                 valueText: interlude.startMinute.map { String(format: ":%02d", $0) } ?? "Now"
             )
         }
+    }
+
+    private func sectionHeader(_ title: String) -> some View {
+        Text(title)
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(DaylightTheme.titleColor(for: colorScheme))
     }
 
     private func intervalSlider(
@@ -204,6 +213,101 @@ struct InterludeConfiguration: View {
         )
     }
 
+    private var activeHoursControls: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            sectionHeader("Enable")
+            HStack(spacing: 6) {
+                ForEach(Self.weekdays) { day in
+                    weekdayToggle(day)
+                }
+            }
+            timeRow("Start", minutes: $interlude.activeStartMinutes)
+            timeRow("End", minutes: $interlude.activeEndMinutes)
+            if !interlude.activeWeekdays.isEmpty, interlude.activeStartMinutes == interlude.activeEndMinutes {
+                Text("All day")
+                    .font(.subheadline)
+                    .foregroundStyle(DaylightTheme.detailColor(interlude.tint, for: colorScheme))
+            }
+        }
+    }
+
+    private func weekdayToggle(_ day: ActiveWeekday) -> some View {
+        let selected = interlude.activeWeekdays.contains(day.weekday)
+        return Button {
+            var days = interlude.activeWeekdays
+            if selected {
+                days.remove(day.weekday)
+            } else {
+                days.insert(day.weekday)
+            }
+            interlude.activeWeekdays = days
+        } label: {
+            Text(day.letter)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(weekdayForeground(selected))
+                .frame(maxWidth: .infinity)
+                .frame(height: 40)
+                .background(weekdayPlate(selected), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(day.name)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func weekdayForeground(_ selected: Bool) -> Color {
+        if selected {
+            return colorScheme == .dark ? DaylightTheme.deepSea : .white
+        }
+        return DaylightTheme.titleColor(for: colorScheme)
+    }
+
+    private func weekdayPlate(_ selected: Bool) -> Color {
+        if selected {
+            return colorScheme == .dark ? DaylightTheme.detailColor(interlude.tint, for: .dark) : interlude.tint
+        }
+        return interlude.tint.opacity(0.2)
+    }
+
+    private func timeRow(_ title: String, minutes: Binding<Int>) -> some View {
+        HStack(spacing: 12) {
+            Text(title)
+                .font(.subheadline)
+                .foregroundStyle(DaylightTheme.detailColor(interlude.tint, for: colorScheme))
+                .frame(width: 118, alignment: .leading)
+            DatePicker(title, selection: dayTime(minutes), displayedComponents: .hourAndMinute)
+                .labelsHidden()
+                .tint(interlude.tint)
+        }
+    }
+
+    private func dayTime(_ minutes: Binding<Int>) -> Binding<Date> {
+        Binding(
+            get: {
+                let calendar = Calendar.current
+                var parts = calendar.dateComponents([.year, .month, .day], from: Date())
+                parts.hour = minutes.wrappedValue / 60
+                parts.minute = minutes.wrappedValue % 60
+                parts.second = 0
+                return calendar.date(from: parts) ?? Date()
+            },
+            set: { newDate in
+                let parts = Calendar.current.dateComponents([.hour, .minute], from: newDate)
+                let total = (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
+                minutes.wrappedValue = ((total % 1440) + 1440) % 1440
+            }
+        )
+    }
+
+    private static let weekdays = [
+        ActiveWeekday(weekday: 1, letter: "S", name: "Sunday"),
+        ActiveWeekday(weekday: 2, letter: "M", name: "Monday"),
+        ActiveWeekday(weekday: 3, letter: "T", name: "Tuesday"),
+        ActiveWeekday(weekday: 4, letter: "W", name: "Wednesday"),
+        ActiveWeekday(weekday: 5, letter: "T", name: "Thursday"),
+        ActiveWeekday(weekday: 6, letter: "F", name: "Friday"),
+        ActiveWeekday(weekday: 7, letter: "S", name: "Saturday"),
+    ]
+
     private var scheduleDescription: String {
         let every = InterludeSchedule.everyPhrase(interlude.repeatMinutes)
         guard let minute = interlude.startMinute else {
@@ -214,6 +318,13 @@ struct InterludeConfiguration: View {
         return "\(every), starting at \(time)"
     }
 
+}
+
+private struct ActiveWeekday: Identifiable {
+    let weekday: Int
+    let letter: String
+    let name: String
+    var id: Int { weekday }
 }
 
 private struct CardGlassBackground: View {

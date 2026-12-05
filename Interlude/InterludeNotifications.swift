@@ -6,7 +6,7 @@ enum InterludeNotifications {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
 
-    /// One repeating notification per active interlude. Snoozed interludes get a short run of notifications that starts when the snooze ends, so they resume if the app is not open.
+    /// Repeating notifications for interludes that are always on. A weekday or time window gets individual notifications inside that window. Snoozed interludes resume when the snooze ends.
     static func sync(_ interludes: [SavedInterlude]) {
         if interludes.contains(where: \.isEnabled) {
             requestAccess()
@@ -38,6 +38,12 @@ enum InterludeNotifications {
         let intervalMinutes = max(interlude.repeatMinutes, 1)
         let interval = TimeInterval(intervalMinutes * 60)
         let identifier = identifier(for: interlude.id)
+        if !interlude.isAlwaysActive {
+            let earliest = interlude.isSnoozed(at: now) ? (interlude.snoozedUntil ?? now) : now
+            let fires = interlude.upcomingActiveFires(after: earliest, count: slots)
+            scheduleFires(fires, for: interlude, identifier: identifier, pending: pending, keep: &keep, center: center)
+            return
+        }
         if let startMinute = interlude.startMinute {
             let earliest = interlude.isSnoozed(at: now) ? (interlude.snoozedUntil ?? now) : now
             let startAt = InterludeSchedule.nextClockMinute(startMinute, after: earliest)

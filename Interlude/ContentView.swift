@@ -117,6 +117,12 @@ struct SavedInterlude: Identifiable {
     var startMinute: Int?
     var isEnabled = true
     var snoozedUntil: Date?
+    /// Calendar weekdays that can notify. 1 is Sunday through 7 Saturday. Empty never notifies.
+    var activeWeekdays: Set<Int>
+    /// Minutes from midnight when the window opens. Equal to the end covers the whole day.
+    var activeStartMinutes: Int
+    /// Minutes from midnight when the window closes. Earlier than the start wraps past midnight.
+    var activeEndMinutes: Int
 
     init(
         id: UUID = UUID(),
@@ -127,7 +133,10 @@ struct SavedInterlude: Identifiable {
         repeatMinutes: Int,
         startMinute: Int? = nil,
         isEnabled: Bool = true,
-        snoozedUntil: Date? = nil
+        snoozedUntil: Date? = nil,
+        activeWeekdays: Set<Int> = [1, 2, 3, 4, 5, 6, 7],
+        activeStartMinutes: Int = 0,
+        activeEndMinutes: Int = 0
     ) {
         self.id = id
         self.name = name
@@ -138,10 +147,18 @@ struct SavedInterlude: Identifiable {
         self.startMinute = InterludeSchedule.normalizedStart(startMinute)
         self.isEnabled = isEnabled
         self.snoozedUntil = snoozedUntil
+        self.activeWeekdays = activeWeekdays.filter { (1...7).contains($0) }
+        self.activeStartMinutes = Self.dayMinute(activeStartMinutes)
+        self.activeEndMinutes = Self.dayMinute(activeEndMinutes)
     }
 
     var detail: String {
         InterludeSchedule.phrase(every: repeatMinutes, startingAt: startMinute)
+    }
+
+    /// Every weekday, with the same start and end, stays on around the clock.
+    var isAlwaysActive: Bool {
+        activeWeekdays.count == 7 && activeStartMinutes == activeEndMinutes
     }
 
     func isSnoozed(at date: Date) -> Bool {
@@ -149,9 +166,57 @@ struct SavedInterlude: Identifiable {
         return date < snoozedUntil
     }
 
-    /// Enabled interludes notify on their interval unless they are snoozed.
+    func isWithinActiveHours(at date: Date, calendar: Calendar = .current) -> Bool {
+        if activeWeekdays.isEmpty { return false }
+        let weekday = calendar.component(.weekday, from: date)
+        if activeStartMinutes == activeEndMinutes {
+            return activeWeekdays.contains(weekday)
+        }
+        let minuteOfDay = calendar.component(.hour, from: date) * 60 + calendar.component(.minute, from: date)
+        if activeEndMinutes > activeStartMinutes {
+            return activeWeekdays.contains(weekday)
+                && minuteOfDay >= activeStartMinutes
+                && minuteOfDay < activeEndMinutes
+        }
+        if minuteOfDay >= activeStartMinutes {
+            return activeWeekdays.contains(weekday)
+        }
+        if minuteOfDay < activeEndMinutes {
+            let previous = weekday == 1 ? 7 : weekday - 1
+            return activeWeekdays.contains(previous)
+        }
+        return false
+    }
+
+    /// Enabled interludes notify on their interval unless they are snoozed or outside their hours.
     func shouldNotify(at date: Date) -> Bool {
-        isEnabled && !isSnoozed(at: date)
+        isEnabled && !isSnoozed(at: date) && isWithinActiveHours(at: date)
+    }
+
+    /// Interval hits that fall inside the weekday and time window.
+    func upcomingActiveFires(after date: Date, count: Int, calendar: Calendar = .current) -> [Date] {
+        guard count > 0, !activeWeekdays.isEmpty else { return [] }
+        let interval = TimeInterval(max(repeatMinutes, 1) * 60)
+        var next: Date
+        if let startMinute {
+            next = InterludeSchedule.nextClockMinute(startMinute, after: date, calendar: calendar)
+        } else {
+            next = date.addingTimeInterval(interval)
+        }
+        var fires: [Date] = []
+        fires.reserveCapacity(count)
+        for _ in 0..<20_000 {
+            if fires.count == count { break }
+            if isWithinActiveHours(at: next, calendar: calendar) {
+                fires.append(next)
+            }
+            next = next.addingTimeInterval(interval)
+        }
+        return fires
+    }
+
+    private static func dayMinute(_ minutes: Int) -> Int {
+        ((minutes % 1440) + 1440) % 1440
     }
 
     mutating func setEnabled(_ enabled: Bool) {
@@ -518,11 +583,16 @@ struct ContentView: View {
         interludes.contains { $0.snoozedUntil != nil }
     }
 
+    private var tracksActiveHours: Bool {
+        interludes.contains { !$0.isAlwaysActive }
+    }
+
     private var libraryToken: String {
         interludes.map { interlude in
             let snooze = interlude.snoozedUntil?.timeIntervalSince1970 ?? 0
             let start = interlude.startMinute.map(String.init) ?? "now"
-            return "\(interlude.id)|\(interlude.name)|\(interlude.symbolName)|\(interlude.tintName)|\(interlude.repeatMinutes)|\(start)|\(interlude.isEnabled)|\(snooze)"
+            let days = interlude.activeWeekdays.sorted().map(String.init).joined(separator: ",")
+            return "\(interlude.id)|\(interlude.name)|\(interlude.symbolName)|\(interlude.tintName)|\(interlude.repeatMinutes)|\(start)|\(interlude.isEnabled)|\(snooze)|\(days)|\(interlude.activeStartMinutes)|\(interlude.activeEndMinutes)"
         }.joined(separator: ";")
     }
 
@@ -534,6 +604,10 @@ struct ContentView: View {
                         .onChange(of: context.date) { _, date in
                             advanceSnooze(to: date)
                         }
+                }
+            } else if tracksActiveHours {
+                TimelineView(.everyMinute) { context in
+                    interludeStack(at: context.date)
                 }
             } else {
                 interludeStack(at: .now)
@@ -639,6 +713,9 @@ private struct InterludeCard: View {
     private var statusDetail: String {
         if !interlude.isEnabled {
             return "Off \u{00B7} \(interlude.detail)"
+        }
+        if !interlude.isWithinActiveHours(at: now) {
+            return "Disabled \u{00B7} \(interlude.detail)"
         }
         if interlude.isSnoozed(at: now), let until = interlude.snoozedUntil {
             let remaining = InterludeSchedule.clock(until.timeIntervalSince(now))
