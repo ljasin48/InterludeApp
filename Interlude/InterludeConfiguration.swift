@@ -176,7 +176,10 @@ struct InterludeConfiguration: View {
             get: { Double(interlude.repeatMinutes / 60) },
             set: { newValue in
                 let minutePart = interlude.repeatMinutes % 60
-                interlude.repeatMinutes = InterludeSchedule.minutes(hours: Int(newValue.rounded()), minutePart: minutePart)
+                let next = InterludeSchedule.minutes(hours: Int(newValue.rounded()), minutePart: minutePart)
+                guard next != interlude.repeatMinutes else { return }
+                interlude.repeatMinutes = next
+                interlude.phaseAnchor = Date()
             }
         )
     }
@@ -186,7 +189,10 @@ struct InterludeConfiguration: View {
             get: { Double(interlude.repeatMinutes % 60) },
             set: { newValue in
                 let hours = interlude.repeatMinutes / 60
-                interlude.repeatMinutes = InterludeSchedule.minutes(hours: hours, minutePart: Int(newValue.rounded()))
+                let next = InterludeSchedule.minutes(hours: hours, minutePart: Int(newValue.rounded()))
+                guard next != interlude.repeatMinutes else { return }
+                interlude.repeatMinutes = next
+                interlude.phaseAnchor = Date()
             }
         )
     }
@@ -204,11 +210,10 @@ struct InterludeConfiguration: View {
             },
             set: { newValue in
                 let index = Int(newValue.rounded())
-                if index <= 0 {
-                    interlude.startMinute = nil
-                } else {
-                    interlude.startMinute = (index - 1) * InterludeSchedule.minuteStep
-                }
+                let next: Int? = index <= 0 ? nil : (index - 1) * InterludeSchedule.minuteStep
+                guard next != interlude.startMinute else { return }
+                interlude.startMinute = next
+                interlude.phaseAnchor = Date()
             }
         )
     }

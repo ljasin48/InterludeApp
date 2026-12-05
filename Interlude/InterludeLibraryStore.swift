@@ -14,13 +14,14 @@ struct InterludeRecord: Codable, Identifiable {
     var activeWeekdays: [Int]
     var activeStartMinutes: Int
     var activeEndMinutes: Int
+    var phaseAnchor: Date
 
     /// Older libraries stored a timer length here when repeatMinutes was 0.
     private var legacyDurationMinutes: Int?
 
     enum CodingKeys: String, CodingKey {
         case id, name, symbolName, tintName, detail, repeatMinutes, startMinute, isEnabled, snoozedUntil
-        case activeWeekdays, activeStartMinutes, activeEndMinutes
+        case activeWeekdays, activeStartMinutes, activeEndMinutes, phaseAnchor
         case legacyDurationMinutes = "durationMinutes"
     }
 
@@ -36,7 +37,8 @@ struct InterludeRecord: Codable, Identifiable {
         snoozedUntil: Date?,
         activeWeekdays: [Int],
         activeStartMinutes: Int,
-        activeEndMinutes: Int
+        activeEndMinutes: Int,
+        phaseAnchor: Date
     ) {
         self.id = id
         self.name = name
@@ -50,6 +52,7 @@ struct InterludeRecord: Codable, Identifiable {
         self.activeWeekdays = activeWeekdays
         self.activeStartMinutes = activeStartMinutes
         self.activeEndMinutes = activeEndMinutes
+        self.phaseAnchor = phaseAnchor
     }
 
     init(from decoder: Decoder) throws {
@@ -71,6 +74,7 @@ struct InterludeRecord: Codable, Identifiable {
         }
         activeStartMinutes = Self.dayMinute(try container.decodeIfPresent(Int.self, forKey: .activeStartMinutes) ?? 0)
         activeEndMinutes = Self.dayMinute(try container.decodeIfPresent(Int.self, forKey: .activeEndMinutes) ?? 0)
+        phaseAnchor = try container.decodeIfPresent(Date.self, forKey: .phaseAnchor) ?? Date()
     }
 
     func encode(to encoder: Encoder) throws {
@@ -87,6 +91,7 @@ struct InterludeRecord: Codable, Identifiable {
         try container.encode(activeWeekdays, forKey: .activeWeekdays)
         try container.encode(activeStartMinutes, forKey: .activeStartMinutes)
         try container.encode(activeEndMinutes, forKey: .activeEndMinutes)
+        try container.encode(phaseAnchor, forKey: .phaseAnchor)
     }
 
     private static func dayMinute(_ minutes: Int) -> Int {
@@ -118,7 +123,8 @@ enum InterludeLibraryStore {
                 snoozedUntil: interlude.snoozedUntil,
                 activeWeekdays: interlude.activeWeekdays.sorted(),
                 activeStartMinutes: interlude.activeStartMinutes,
-                activeEndMinutes: interlude.activeEndMinutes
+                activeEndMinutes: interlude.activeEndMinutes,
+                phaseAnchor: interlude.phaseAnchor
             )
         }
         guard let data = try? JSONEncoder().encode(records) else { return }
@@ -144,7 +150,8 @@ enum InterludeLibraryStore {
                 snoozedUntil: record.snoozedUntil.flatMap { $0 > Date() ? $0 : nil },
                 activeWeekdays: Set(record.activeWeekdays),
                 activeStartMinutes: record.activeStartMinutes,
-                activeEndMinutes: record.activeEndMinutes
+                activeEndMinutes: record.activeEndMinutes,
+                phaseAnchor: record.phaseAnchor
             )
         }
     }

@@ -123,6 +123,8 @@ struct SavedInterlude: Identifiable {
     var activeStartMinutes: Int
     /// Minutes from midnight when the window closes. Earlier than the start wraps past midnight.
     var activeEndMinutes: Int
+    /// When an immediate interval began. The first alert is one interval after this.
+    var phaseAnchor: Date
 
     init(
         id: UUID = UUID(),
@@ -136,7 +138,8 @@ struct SavedInterlude: Identifiable {
         snoozedUntil: Date? = nil,
         activeWeekdays: Set<Int> = [1, 2, 3, 4, 5, 6, 7],
         activeStartMinutes: Int = 0,
-        activeEndMinutes: Int = 0
+        activeEndMinutes: Int = 0,
+        phaseAnchor: Date = Date()
     ) {
         self.id = id
         self.name = name
@@ -150,6 +153,7 @@ struct SavedInterlude: Identifiable {
         self.activeWeekdays = activeWeekdays.filter { (1...7).contains($0) }
         self.activeStartMinutes = Self.dayMinute(activeStartMinutes)
         self.activeEndMinutes = Self.dayMinute(activeEndMinutes)
+        self.phaseAnchor = phaseAnchor
     }
 
     var detail: String {
@@ -201,7 +205,7 @@ struct SavedInterlude: Identifiable {
         if let startMinute {
             next = InterludeSchedule.nextClockMinute(startMinute, after: date, calendar: calendar)
         } else {
-            next = date.addingTimeInterval(interval)
+            next = Self.nextPhaseFire(anchor: phaseAnchor, interval: interval, after: date)
         }
         var fires: [Date] = []
         fires.reserveCapacity(count)
@@ -215,14 +219,44 @@ struct SavedInterlude: Identifiable {
         return fires
     }
 
+    /// The next alert. Immediate intervals keep the phase that began at `phaseAnchor`.
+    func nextTrigger(after date: Date, calendar: Calendar = .current) -> Date? {
+        guard isEnabled, !activeWeekdays.isEmpty else { return nil }
+        let earliest = isSnoozed(at: date) ? (snoozedUntil ?? date) : date
+        if isAlwaysActive {
+            if let startMinute {
+                return InterludeSchedule.upcomingFires(
+                    startMinute: startMinute,
+                    intervalMinutes: repeatMinutes,
+                    after: earliest,
+                    count: 1,
+                    calendar: calendar
+                ).first
+            }
+            let interval = TimeInterval(max(repeatMinutes, 1) * 60)
+            return Self.nextPhaseFire(anchor: phaseAnchor, interval: interval, after: earliest)
+        }
+        return upcomingActiveFires(after: earliest, count: 1, calendar: calendar).first
+    }
+
+    static func nextPhaseFire(anchor: Date, interval: TimeInterval, after date: Date) -> Date {
+        let interval = max(interval, 1)
+        let elapsed = date.timeIntervalSince(anchor)
+        let steps = Int(elapsed / interval) + 1
+        return anchor.addingTimeInterval(interval * Double(max(steps, 1)))
+    }
+
     private static func dayMinute(_ minutes: Int) -> Int {
         ((minutes % 1440) + 1440) % 1440
     }
 
     mutating func setEnabled(_ enabled: Bool) {
+        let wasEnabled = isEnabled
         isEnabled = enabled
         if !enabled {
             snoozedUntil = nil
+        } else if !wasEnabled {
+            phaseAnchor = Date()
         }
     }
 
@@ -233,6 +267,7 @@ struct SavedInterlude: Identifiable {
 
     mutating func endSnooze() {
         snoozedUntil = nil
+        phaseAnchor = Date()
     }
 }
 
@@ -503,11 +538,13 @@ struct ContentView: View {
                 if phase == .active {
                     openAddIfRequested()
                     InterludeNotifications.sync(interludes)
+                    alignPhaseAnchors()
                 }
             }
             .onAppear {
                 openAddIfRequested()
                 InterludeNotifications.sync(interludes)
+                alignPhaseAnchors()
             }
         }
     }
@@ -579,6 +616,18 @@ struct ContentView: View {
         }
     }
 
+    private func alignPhaseAnchors() {
+        let snapshot = interludes
+        InterludeNotifications.storedPhaseAnchors(matching: snapshot) { anchors in
+            for index in interludes.indices {
+                guard let anchor = anchors[interludes[index].id] else { continue }
+                if abs(interludes[index].phaseAnchor.timeIntervalSince(anchor)) > 1 {
+                    interludes[index].phaseAnchor = anchor
+                }
+            }
+        }
+    }
+
     private var tracksSnooze: Bool {
         interludes.contains { $0.snoozedUntil != nil }
     }
@@ -592,22 +641,25 @@ struct ContentView: View {
             let snooze = interlude.snoozedUntil?.timeIntervalSince1970 ?? 0
             let start = interlude.startMinute.map(String.init) ?? "now"
             let days = interlude.activeWeekdays.sorted().map(String.init).joined(separator: ",")
-            return "\(interlude.id)|\(interlude.name)|\(interlude.symbolName)|\(interlude.tintName)|\(interlude.repeatMinutes)|\(start)|\(interlude.isEnabled)|\(snooze)|\(days)|\(interlude.activeStartMinutes)|\(interlude.activeEndMinutes)"
+            let anchor = interlude.phaseAnchor.timeIntervalSince1970
+            return "\(interlude.id)|\(interlude.name)|\(interlude.symbolName)|\(interlude.tintName)|\(interlude.repeatMinutes)|\(start)|\(interlude.isEnabled)|\(snooze)|\(days)|\(interlude.activeStartMinutes)|\(interlude.activeEndMinutes)|\(anchor)"
         }.joined(separator: ";")
+    }
+
+    private var tracksCountdown: Bool {
+        interludes.contains { $0.isEnabled }
     }
 
     private var interludeColumn: some View {
         Group {
-            if tracksSnooze {
+            if tracksSnooze || tracksCountdown || tracksActiveHours {
                 TimelineView(.periodic(from: .now, by: 1)) { context in
                     interludeStack(at: context.date)
                         .onChange(of: context.date) { _, date in
-                            advanceSnooze(to: date)
+                            if tracksSnooze {
+                                advanceSnooze(to: date)
+                            }
                         }
-                }
-            } else if tracksActiveHours {
-                TimelineView(.everyMinute) { context in
-                    interludeStack(at: context.date)
                 }
             } else {
                 interludeStack(at: .now)
@@ -744,25 +796,57 @@ private struct InterludeCard: View {
     }
 
     private var cardChrome: some View {
-        HStack(alignment: .center, spacing: 16) {
-            InterludeDecal(symbolName: interlude.symbolName, tint: interlude.tint)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 16) {
+                InterludeDecal(symbolName: interlude.symbolName, tint: interlude.tint)
 
-            VStack(alignment: .leading, spacing: 4) {
-                Text(interlude.name)
-                    .font(.headline)
-                Text(statusDetail)
-                    .font(.subheadline)
-                    .foregroundStyle(DaylightTheme.detailColor(interlude.tint, for: colorScheme))
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(interlude.name)
+                        .font(.headline)
+                    Text(statusDetail)
+                        .font(.subheadline)
+                        .foregroundStyle(DaylightTheme.detailColor(interlude.tint, for: colorScheme))
+                }
+
+                Spacer(minLength: 0)
             }
+            .padding(.trailing, 52)
 
-            Spacer(minLength: 0)
+            if let progress = triggerProgress {
+                countdownBar(progress)
+            }
         }
-        .padding(.trailing, 52)
         .padding(16)
         .frame(maxWidth: .infinity, minHeight: 88, alignment: .leading)
         .glassEffect(.regular.tint(interlude.tint.opacity(isAvailable ? 0.45 : 0.2)), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
         .contentShape(.interaction, RoundedRectangle(cornerRadius: 22, style: .continuous))
         .onTapGesture { onEdit() }
+    }
+
+    /// Elapsed fraction of the current interval. The bar fills as the alert gets closer.
+    private var triggerProgress: (fraction: Double, remaining: TimeInterval)? {
+        guard isAvailable, let next = interlude.nextTrigger(after: now) else { return nil }
+        let remaining = next.timeIntervalSince(now)
+        guard remaining.isFinite, remaining > 0 else { return nil }
+        let interval = TimeInterval(max(interlude.repeatMinutes, 1) * 60)
+        let fraction = 1 - min(1, remaining / max(interval, remaining))
+        return (fraction, remaining)
+    }
+
+    private func countdownBar(_ progress: (fraction: Double, remaining: TimeInterval)) -> some View {
+        Capsule()
+            .fill(interlude.tint.opacity(0.22))
+            .frame(height: 6)
+            .overlay(alignment: .leading) {
+                GeometryReader { proxy in
+                    Capsule()
+                        .fill(DaylightTheme.detailColor(interlude.tint, for: colorScheme))
+                        .frame(width: max(0, proxy.size.width * progress.fraction))
+                }
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Time until next interlude")
+            .accessibilityValue(InterludeSchedule.clock(progress.remaining))
     }
 
     private var availabilityMenu: some View {

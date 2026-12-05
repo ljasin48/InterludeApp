@@ -183,4 +183,25 @@ enum InterludeNotifications {
     private static func identifier(for id: UUID) -> String {
         "interlude.\(id.uuidString)"
     }
+
+    /// Anchors for immediate intervals, taken from the repeating alert already on the system.
+    static func storedPhaseAnchors(matching interludes: [SavedInterlude], completion: @escaping @MainActor ([UUID: Date]) -> Void) {
+        UNUserNotificationCenter.current().getPendingNotificationRequests { requests in
+            var anchors: [UUID: Date] = [:]
+            for interlude in interludes where interlude.startMinute == nil && interlude.isAlwaysActive && interlude.isEnabled {
+                let id = identifier(for: interlude.id)
+                guard let request = requests.first(where: { $0.identifier == id }),
+                      let trigger = request.trigger as? UNTimeIntervalNotificationTrigger,
+                      trigger.repeats,
+                      let next = trigger.nextTriggerDate() else {
+                    continue
+                }
+                let interval = TimeInterval(max(interlude.repeatMinutes, 1) * 60)
+                anchors[interlude.id] = next.addingTimeInterval(-interval)
+            }
+            Task { @MainActor in
+                completion(anchors)
+            }
+        }
+    }
 }
