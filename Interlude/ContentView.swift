@@ -60,6 +60,22 @@ struct DaylightSwatch: Identifiable {
     var id: String { name }
 }
 
+enum InterludeIcon {
+    static func isEmoji(_ value: String) -> Bool {
+        value.unicodeScalars.contains { !$0.isASCII }
+    }
+
+    static func firstEmoji(in value: String) -> String? {
+        for cluster in value {
+            let piece = String(cluster)
+            if isEmoji(piece) {
+                return piece
+            }
+        }
+        return nil
+    }
+}
+
 enum InterludeSymbol {
     static let options = [
         "slider.horizontal.3",
@@ -89,67 +105,16 @@ enum InterludeSymbol {
     ]
 }
 
-enum InterludeType: String, CaseIterable, Identifiable {
-    case interval = "Interval"
-    case timer = "Timer"
-
-    var id: String { rawValue }
-
-    var symbolName: String {
-        switch self {
-        case .interval: "repeat"
-        case .timer: "timer"
-        }
-    }
-}
-
-enum RunStyle: String, CaseIterable, Identifiable {
-    case manual = "Manual"
-    case automatic = "Automatic"
-
-    var id: String { rawValue }
-}
-
-enum StartMark: Int, CaseIterable, Identifiable {
-    case onTheHour = 0
-    case fifteenAfter = 15
-    case halfPast = 30
-    case fortyFiveAfter = 45
-
-    var id: Int { rawValue }
-
-    var title: String {
-        switch self {
-        case .onTheHour: "On the hour"
-        case .fifteenAfter: "15 minutes after"
-        case .halfPast: "30 minutes after"
-        case .fortyFiveAfter: "45 minutes after"
-        }
-    }
-}
-
-enum Occurrence: String, CaseIterable, Identifiable {
-    case single = "Once"
-    case recurring = "Recurring"
-
-    var id: String { rawValue }
-}
-
 struct SavedInterlude: Identifiable {
     let id: UUID
     var name: String
     var symbolName: String
     var tint: Color
     var tintName: String
-    var type: InterludeType
-    /// How often an interval repeats. Unused for timers.
+    /// Minutes between notifications.
     var repeatMinutes: Int
-    /// How long the interlude lasts. Required for timers, optional for intervals.
-    var durationMinutes: Int?
-    var runStyle: RunStyle
-    var startMark: StartMark
-    var occurrence: Occurrence
-    var alertsEnabled: Bool
+    var isEnabled = true
+    var snoozedUntil: Date?
 
     init(
         id: UUID = UUID(),
@@ -157,137 +122,22 @@ struct SavedInterlude: Identifiable {
         symbolName: String,
         tint: Color,
         tintName: String = "pine",
-        type: InterludeType,
-        repeatMinutes: Int = 0,
-        durationMinutes: Int? = nil,
-        runStyle: RunStyle = .manual,
-        startMark: StartMark = .onTheHour,
-        occurrence: Occurrence = .recurring,
-        alertsEnabled: Bool = true
+        repeatMinutes: Int,
+        isEnabled: Bool = true,
+        snoozedUntil: Date? = nil
     ) {
         self.id = id
         self.name = name
         self.symbolName = symbolName
         self.tint = tint
         self.tintName = tintName
-        self.type = type
-        self.repeatMinutes = repeatMinutes
-        self.durationMinutes = durationMinutes
-        self.runStyle = runStyle
-        self.startMark = startMark
-        self.occurrence = occurrence
-        self.alertsEnabled = alertsEnabled
+        self.repeatMinutes = min(180, max(1, repeatMinutes))
+        self.isEnabled = isEnabled
+        self.snoozedUntil = snoozedUntil
     }
-
-    var isRunning = false
-    var isEnabled = true
-    var snoozedUntil: Date?
-    var didFinishSingle = false
-    var lastAutomaticMinute: Date?
-    private var storedElapsed: TimeInterval = 0
-    private var segmentStartedAt: Date?
 
     var detail: String {
-        var text = InterludeSchedule.detail(type: type, repeatMinutes: repeatMinutes, durationMinutes: durationMinutes)
-        if runStyle == .automatic {
-            text += " \u{00B7} \(startMark.title)"
-        }
-        if occurrence == .single {
-            text += didFinishSingle ? " \u{00B7} Finished" : " \u{00B7} Once"
-        }
-        return text
-    }
-
-    var wantsClock: Bool {
-        runStyle == .automatic && isEnabled && snoozedUntil == nil && !didFinishSingle
-    }
-
-    /// Countdown length. A set duration wins; otherwise an interval counts down its repeat.
-    var cycleSeconds: TimeInterval {
-        let minutes = durationMinutes ?? max(repeatMinutes, 1)
-        return TimeInterval(max(minutes, 1) * 60)
-    }
-
-    func elapsed(at date: Date) -> TimeInterval {
-        var total = storedElapsed
-        if isRunning, let segmentStartedAt {
-            total += max(0, date.timeIntervalSince(segmentStartedAt))
-        }
-        return min(cycleSeconds, total)
-    }
-
-    func remaining(at date: Date) -> TimeInterval {
-        max(0, cycleSeconds - elapsed(at: date))
-    }
-
-    func progress(at date: Date) -> Double {
-        guard cycleSeconds > 0 else { return 0 }
-        return min(1, elapsed(at: date) / cycleSeconds)
-    }
-
-    /// Next automatic start at this interlude's mark. The current mark counts until it has passed.
-    func nextStart(after date: Date) -> Date {
-        let calendar = Calendar.current
-        var components = calendar.dateComponents([.year, .month, .day, .hour], from: date)
-        components.minute = startMark.rawValue
-        components.second = 0
-        let mark = calendar.date(from: components) ?? date
-        if mark.timeIntervalSince(date) > -1 {
-            return mark
-        }
-        return calendar.date(byAdding: .hour, value: 1, to: mark) ?? mark.addingTimeInterval(3600)
-    }
-
-    /// Waiting for an automatic start, including after a finished cycle. A paused cycle keeps its own progress.
-    func showsStartCountdown(at date: Date) -> Bool {
-        guard runStyle == .automatic, isEnabled, !isRunning, !didFinishSingle, !isSnoozed(at: date) else {
-            return false
-        }
-        let played = elapsed(at: date)
-        return played <= 0 || played >= cycleSeconds
-    }
-
-    func displayRemaining(at date: Date) -> TimeInterval {
-        if showsStartCountdown(at: date) {
-            return max(0, nextStart(after: date).timeIntervalSince(date))
-        }
-        return remaining(at: date)
-    }
-
-    func displayProgress(at date: Date) -> Double {
-        guard showsStartCountdown(at: date) else { return progress(at: date) }
-        let end = nextStart(after: date)
-        let start = Calendar.current.date(byAdding: .hour, value: -1, to: end) ?? end.addingTimeInterval(-3600)
-        let window = end.timeIntervalSince(start)
-        guard window > 0 else { return 0 }
-        return min(1, max(0, date.timeIntervalSince(start) / window))
-    }
-
-    /// Resume a cycle that was still running when the library was saved.
-    mutating func restorePlayback(isRunning wasRunning: Bool, elapsed: TimeInterval, cycleEnd: Date?, now: Date = .now) {
-        guard wasRunning, let cycleEnd else {
-            isRunning = false
-            storedElapsed = min(cycleSeconds, max(0, elapsed))
-            segmentStartedAt = nil
-            return
-        }
-        if cycleEnd <= now {
-            storedElapsed = cycleSeconds
-            isRunning = false
-            segmentStartedAt = nil
-            if occurrence == .single {
-                didFinishSingle = true
-            }
-            return
-        }
-        let remaining = cycleEnd.timeIntervalSince(now)
-        storedElapsed = min(cycleSeconds, max(0, cycleSeconds - remaining))
-        isRunning = true
-        segmentStartedAt = now
-    }
-
-    var hasStarted: Bool {
-        isRunning || storedElapsed > 0
+        InterludeSchedule.everyPhrase(repeatMinutes)
     }
 
     func isSnoozed(at date: Date) -> Bool {
@@ -295,80 +145,25 @@ struct SavedInterlude: Identifiable {
         return date < snoozedUntil
     }
 
-    func isAvailable(at date: Date) -> Bool {
+    /// Enabled interludes notify on their interval unless they are snoozed.
+    func shouldNotify(at date: Date) -> Bool {
         isEnabled && !isSnoozed(at: date)
     }
 
-    mutating func setEnabled(_ enabled: Bool, at date: Date) {
+    mutating func setEnabled(_ enabled: Bool) {
         isEnabled = enabled
-        snoozedUntil = nil
-        if !enabled, isRunning {
-            pause(at: date)
+        if !enabled {
+            snoozedUntil = nil
         }
     }
 
     mutating func snooze(for minutes: Int, at date: Date) {
         isEnabled = true
         snoozedUntil = date.addingTimeInterval(TimeInterval(minutes * 60))
-        if isRunning {
-            pause(at: date)
-        }
     }
 
     mutating func endSnooze() {
         snoozedUntil = nil
-    }
-
-    mutating func play(at date: Date) {
-        guard isAvailable(at: date) else { return }
-        didFinishSingle = false
-        if elapsed(at: date) >= cycleSeconds {
-            storedElapsed = 0
-        } else {
-            storedElapsed = elapsed(at: date)
-        }
-        isRunning = true
-        segmentStartedAt = date
-    }
-
-    mutating func pause(at date: Date) {
-        storedElapsed = elapsed(at: date)
-        isRunning = false
-        segmentStartedAt = nil
-    }
-
-    mutating func reset() {
-        storedElapsed = 0
-        isRunning = false
-        segmentStartedAt = nil
-    }
-
-    mutating func completeCycle(at date: Date) {
-        let stopAfterCycle = occurrence == .single || runStyle == .automatic || type == .timer
-        if stopAfterCycle {
-            storedElapsed = cycleSeconds
-            isRunning = false
-            segmentStartedAt = nil
-            if occurrence == .single {
-                didFinishSingle = true
-            }
-            return
-        }
-        storedElapsed = 0
-        segmentStartedAt = date
-        isRunning = true
-    }
-
-    mutating func startAutomatically(at date: Date) {
-        guard wantsClock, !isRunning else { return }
-        let calendar = Calendar.current
-        guard calendar.component(.minute, from: date) == startMark.rawValue else { return }
-        if let lastAutomaticMinute, calendar.isDate(lastAutomaticMinute, equalTo: date, toGranularity: .minute) {
-            return
-        }
-        lastAutomaticMinute = date
-        reset()
-        play(at: date)
     }
 }
 
@@ -377,26 +172,6 @@ enum InterludeSchedule {
         if minutes == 1 { return "Every minute" }
         if minutes == 60 { return "Every hour" }
         return "Every \(minutes) min"
-    }
-
-    static func lengthPhrase(_ minutes: Int) -> String {
-        if minutes == 1 { return "1 min" }
-        if minutes == 60 { return "1 hour" }
-        return "\(minutes) min"
-    }
-
-    static func detail(type: InterludeType, repeatMinutes: Int, durationMinutes: Int?) -> String {
-        switch type {
-        case .interval:
-            let every = everyPhrase(repeatMinutes)
-            guard let durationMinutes else { return every }
-            return "\(every) \u{00B7} \(lengthPhrase(durationMinutes))"
-        case .timer:
-            let minutes = durationMinutes ?? 1
-            if minutes == 1 { return "1 min timer" }
-            if minutes == 60 { return "1 hour timer" }
-            return "\(minutes) min timer"
-        }
     }
 
     static func clock(_ seconds: TimeInterval) -> String {
@@ -415,16 +190,14 @@ struct InterludeTemplate: Identifiable {
     let name: String
     let symbolName: String
     let tintName: String
-    let type: InterludeType
     let repeatMinutes: Int
-    let durationMinutes: Int?
 
     var id: String { name }
 
     var tint: Color { DaylightTheme.color(named: tintName) }
 
     var detail: String {
-        InterludeSchedule.detail(type: type, repeatMinutes: repeatMinutes, durationMinutes: durationMinutes)
+        InterludeSchedule.everyPhrase(repeatMinutes)
     }
 
     func makeInterlude() -> SavedInterlude {
@@ -433,22 +206,19 @@ struct InterludeTemplate: Identifiable {
             symbolName: symbolName,
             tint: tint,
             tintName: tintName,
-            type: type,
-            repeatMinutes: repeatMinutes,
-            durationMinutes: durationMinutes
+            repeatMinutes: repeatMinutes
         )
     }
 }
 
 enum InterludeLibrary {
     static let suggestions: [InterludeTemplate] = [
-        InterludeTemplate(name: "Stand up", symbolName: "figure.walk", tintName: "leaf", type: .interval, repeatMinutes: 45, durationMinutes: nil),
-        InterludeTemplate(name: "Take a break", symbolName: "cup.and.saucer", tintName: "amber", type: .timer, repeatMinutes: 0, durationMinutes: 5),
-        InterludeTemplate(name: "Look away", symbolName: "eye", tintName: "sky", type: .interval, repeatMinutes: 20, durationMinutes: nil),
-        InterludeTemplate(name: "Breathing", symbolName: "lungs", tintName: "lilac", type: .interval, repeatMinutes: 60, durationMinutes: 1),
-        InterludeTemplate(name: "Drink water", symbolName: "drop.fill", tintName: "water", type: .interval, repeatMinutes: 60, durationMinutes: nil),
-        InterludeTemplate(name: "Eat lunch", symbolName: "fork.knife", tintName: "tomato", type: .timer, repeatMinutes: 0, durationMinutes: 45),
-        InterludeTemplate(name: "Stretch", symbolName: "figure.flexibility", tintName: "rose", type: .interval, repeatMinutes: 30, durationMinutes: nil),
+        InterludeTemplate(name: "Stand up", symbolName: "figure.walk", tintName: "leaf", repeatMinutes: 45),
+        InterludeTemplate(name: "Take a break", symbolName: "cup.and.saucer", tintName: "amber", repeatMinutes: 60),
+        InterludeTemplate(name: "Look away", symbolName: "eye", tintName: "sky", repeatMinutes: 20),
+        InterludeTemplate(name: "Breathing", symbolName: "lungs", tintName: "lilac", repeatMinutes: 60),
+        InterludeTemplate(name: "Drink water", symbolName: "drop.fill", tintName: "water", repeatMinutes: 60),
+        InterludeTemplate(name: "Stretch", symbolName: "figure.flexibility", tintName: "rose", repeatMinutes: 30),
     ]
 }
 
@@ -458,6 +228,8 @@ struct ContentView: View {
 
     @State private var interludes: [SavedInterlude]
     @State private var isAdding: Bool
+    @State private var editingID: UUID? = nil
+    @State private var pendingEditID: UUID? = nil
 
     init() {
         let stored = InterludeLibraryStore.loadInterludes()
@@ -497,10 +269,18 @@ struct ContentView: View {
             .daylightBackground()
             .tint(DaylightTheme.pine)
             .toolbar(.hidden, for: .navigationBar)
-            .navigationDestination(isPresented: $isAdding) {
-                NewInterludeView {
-                    interludes.append($0)
-                    isAdding = false
+            .sheet(isPresented: $isAdding, onDismiss: presentPendingEdit) {
+                NewInterludeView { interlude, edit in
+                    interludes.append(interlude)
+                    if edit {
+                        pendingEditID = interlude.id
+                    }
+                }
+            }
+            .sheet(isPresented: isEditing) {
+                if let editingID, let index = interludes.firstIndex(where: { $0.id == editingID }) {
+                    InterludeConfiguration(interlude: $interludes[index])
+                        .presentationDragIndicator(.visible)
                 }
             }
             .onChange(of: libraryToken) { _, _ in
@@ -533,7 +313,7 @@ struct ContentView: View {
                 Text("Interlude")
                     .font(.largeTitle.weight(.semibold))
                     .foregroundStyle(DaylightTheme.titleColor(for: colorScheme))
-                Text("Intervals and timers for the workday.")
+                Text("A notification at each interval.")
                     .font(.title3)
                     .foregroundStyle(DaylightTheme.titleColor(for: colorScheme).opacity(0.72))
             }
@@ -573,29 +353,45 @@ struct ContentView: View {
         .accessibilityLabel("Add new interlude")
     }
 
+    private var isEditing: Binding<Bool> {
+        Binding(
+            get: { editingID != nil },
+            set: { if !$0 { editingID = nil } }
+        )
+    }
+
+    private func presentPendingEdit() {
+        guard let id = pendingEditID else { return }
+        pendingEditID = nil
+        Task { @MainActor in
+            editingID = id
+        }
+    }
+
     private func openAddIfRequested() {
         if InterludeQuickAction.shared.consumeAdd() {
             isAdding = true
         }
     }
 
-    private var tracksTime: Bool {
-        interludes.contains { $0.isRunning || $0.snoozedUntil != nil || $0.wantsClock }
+    private var tracksSnooze: Bool {
+        interludes.contains { $0.snoozedUntil != nil }
     }
 
     private var libraryToken: String {
         interludes.map { interlude in
-            "\(interlude.id)|\(interlude.name)|\(interlude.symbolName)|\(interlude.tintName)|\(interlude.type.rawValue)|\(interlude.repeatMinutes)|\(interlude.durationMinutes ?? -1)|\(interlude.runStyle.rawValue)|\(interlude.startMark.rawValue)|\(interlude.occurrence.rawValue)|\(interlude.alertsEnabled)|\(interlude.isEnabled)|\(interlude.didFinishSingle)|\(interlude.isRunning)"
+            let snooze = interlude.snoozedUntil?.timeIntervalSince1970 ?? 0
+            return "\(interlude.id)|\(interlude.name)|\(interlude.symbolName)|\(interlude.tintName)|\(interlude.repeatMinutes)|\(interlude.isEnabled)|\(snooze)"
         }.joined(separator: ";")
     }
 
     private var interludeColumn: some View {
         Group {
-            if tracksTime {
+            if tracksSnooze {
                 TimelineView(.periodic(from: .now, by: 1)) { context in
                     interludeStack(at: context.date)
                         .onChange(of: context.date) { _, date in
-                            advancePlayback(to: date)
+                            advanceSnooze(to: date)
                         }
                 }
             } else {
@@ -610,9 +406,8 @@ struct ContentView: View {
                 InterludeCard(
                     interlude: $interlude,
                     now: date,
-                    onPlayPause: { togglePlayback(interlude.id, at: .now) },
-                    onReset: { resetPlayback(interlude.id) },
-                    onSetEnabled: { setEnabled(interlude.id, enabled: $0, at: .now) },
+                    onEdit: { editingID = interlude.id },
+                    onSetEnabled: { setEnabled(interlude.id, enabled: $0) },
                     onSnooze: { snooze(interlude.id, minutes: $0, at: .now) },
                     onEndSnooze: { endSnooze(interlude.id) },
                     onRemove: { removeInterlude(interlude.id) }
@@ -622,21 +417,9 @@ struct ContentView: View {
         }
     }
 
-    private func togglePlayback(_ id: UUID, at date: Date) {
+    private func setEnabled(_ id: UUID, enabled: Bool) {
         guard let index = interludes.firstIndex(where: { $0.id == id }) else { return }
-        guard interludes[index].isAvailable(at: date) else { return }
-        if interludes[index].isRunning {
-            interludes[index].pause(at: date)
-            InterludeNotifications.cancelCompletion(id)
-        } else {
-            interludes[index].play(at: date)
-            InterludeNotifications.scheduleCompletion(interludes[index], at: date)
-        }
-    }
-
-    private func setEnabled(_ id: UUID, enabled: Bool, at date: Date) {
-        guard let index = interludes.firstIndex(where: { $0.id == id }) else { return }
-        interludes[index].setEnabled(enabled, at: date)
+        interludes[index].setEnabled(enabled)
     }
 
     private func snooze(_ id: UUID, minutes: Int, at date: Date) {
@@ -650,28 +433,18 @@ struct ContentView: View {
     }
 
     private func removeInterlude(_ id: UUID) {
+        if editingID == id {
+            editingID = nil
+        }
         withAnimation(.snappy) {
             interludes.removeAll { $0.id == id }
         }
     }
 
-    private func resetPlayback(_ id: UUID) {
-        guard let index = interludes.firstIndex(where: { $0.id == id }) else { return }
-        interludes[index].reset()
-    }
-
-    private func advancePlayback(to date: Date) {
+    private func advanceSnooze(to date: Date) {
         for index in interludes.indices {
             if let until = interludes[index].snoozedUntil, date >= until {
                 interludes[index].endSnooze()
-            }
-            let wasRunning = interludes[index].isRunning
-            interludes[index].startAutomatically(at: date)
-            if !wasRunning, interludes[index].isRunning {
-                InterludeNotifications.scheduleCompletion(interludes[index], at: date)
-            }
-            if interludes[index].isRunning && interludes[index].remaining(at: date) <= 0 {
-                interludes[index].completeCycle(at: date)
             }
         }
     }
@@ -712,21 +485,14 @@ private struct InterludeCard: View {
 
     @Binding var interlude: SavedInterlude
     let now: Date
-    var onPlayPause: () -> Void
-    var onReset: () -> Void
+    var onEdit: () -> Void
     var onSetEnabled: (Bool) -> Void
     var onSnooze: (Int) -> Void
     var onEndSnooze: () -> Void
     var onRemove: () -> Void
 
-    @State private var isFlipped = false
-
     private var isAvailable: Bool {
-        interlude.isAvailable(at: now)
-    }
-
-    private var remainingText: String {
-        InterludeSchedule.clock(interlude.displayRemaining(at: now))
+        interlude.shouldNotify(at: now)
     }
 
     private var statusDetail: String {
@@ -741,15 +507,7 @@ private struct InterludeCard: View {
     }
 
     var body: some View {
-        Group {
-            if isFlipped {
-                InterludeConfiguration(interlude: $interlude) {
-                    isFlipped = false
-                }
-            } else {
-                front
-            }
-        }
+        front
     }
 
     private var front: some View {
@@ -757,94 +515,55 @@ private struct InterludeCard: View {
             cardChrome
         }
         .overlay(alignment: .topTrailing) {
-            playbackButtons
+            availabilityMenu
                 .padding(.top, 24)
                 .padding(.trailing, 16)
         }
         .opacity(isAvailable ? 1 : 0.72)
         .accessibilityHint("Configure")
-        .accessibilityAction(named: "Configure") { isFlipped = true }
+        .accessibilityAction(named: "Configure") { onEdit() }
         .accessibilityAction(named: "Remove") { onRemove() }
     }
 
     private var cardChrome: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .center, spacing: 16) {
-                InterludeDecal(symbolName: interlude.symbolName, tint: interlude.tint)
+        HStack(alignment: .center, spacing: 16) {
+            InterludeDecal(symbolName: interlude.symbolName, tint: interlude.tint)
 
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(interlude.name)
-                        .font(.headline)
-                    Text(statusDetail)
-                        .font(.subheadline)
-                        .foregroundStyle(DaylightTheme.detailColor(interlude.tint, for: colorScheme))
-                }
-
-                Spacer(minLength: 0)
-            }
-            .padding(.trailing, 132)
-
-            HStack(spacing: 12) {
-                ProgressView(value: interlude.displayProgress(at: now))
-                    .tint(interlude.tint)
-                    .accessibilityLabel(interlude.showsStartCountdown(at: now) ? "Time until start" : "Time remaining")
-                    .accessibilityValue(remainingText)
-                Text(remainingText)
-                    .font(.subheadline.monospacedDigit())
+            VStack(alignment: .leading, spacing: 4) {
+                Text(interlude.name)
+                    .font(.headline)
+                Text(statusDetail)
+                    .font(.subheadline)
                     .foregroundStyle(DaylightTheme.detailColor(interlude.tint, for: colorScheme))
-                    .accessibilityHidden(true)
             }
-            .allowsHitTesting(false)
+
+            Spacer(minLength: 0)
         }
+        .padding(.trailing, 52)
         .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: 88, alignment: .leading)
         .glassEffect(.regular.tint(interlude.tint.opacity(isAvailable ? 0.45 : 0.2)), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
         .contentShape(.interaction, RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .onTapGesture { isFlipped = true }
+        .onTapGesture { onEdit() }
     }
 
-    private var playbackButtons: some View {
-        HStack(spacing: 8) {
-            controlButton(
-                systemName: interlude.isRunning ? "pause.fill" : "play.fill",
-                enabled: isAvailable,
-                label: interlude.isRunning ? "Pause" : "Play",
-                action: onPlayPause
-            )
-            controlButton(
-                systemName: "stop.fill",
-                enabled: interlude.hasStarted,
-                label: "Stop and reset",
-                action: onReset
-            )
-            Menu {
-                if interlude.isEnabled {
-                    Button("Disable", systemImage: "power") { onSetEnabled(false) }
-                } else {
-                    Button("Enable", systemImage: "power") { onSetEnabled(true) }
-                }
-                if interlude.isSnoozed(at: now) {
-                    Button("End snooze", systemImage: "alarm") { onEndSnooze() }
-                }
-                Button("Snooze 15 min", systemImage: "moon.zzz") { onSnooze(15) }
-                Button("Snooze 1 hour", systemImage: "moon.zzz") { onSnooze(60) }
-            } label: {
-                controlIcon(availabilitySymbol)
+    private var availabilityMenu: some View {
+        Menu {
+            if interlude.isEnabled {
+                Button("Disable", systemImage: "power") { onSetEnabled(false) }
+            } else {
+                Button("Enable", systemImage: "power") { onSetEnabled(true) }
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Snooze or disable")
-        }
-    }
-
-    private func controlButton(systemName: String, enabled: Bool, label: String, action: @escaping () -> Void) -> some View {
-        Button {
-            guard enabled else { return }
-            action()
+            if interlude.isSnoozed(at: now) {
+                Button("End snooze", systemImage: "alarm") { onEndSnooze() }
+            }
+            Button("Snooze 15 min", systemImage: "moon.zzz") { onSnooze(15) }
+            Button("Snooze 1 hour", systemImage: "moon.zzz") { onSnooze(60) }
         } label: {
-            controlIcon(systemName)
+            controlIcon(availabilitySymbol)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(label)
+        .accessibilityLabel("Snooze or disable")
     }
 
     private func controlIcon(_ systemName: String) -> some View {
@@ -871,12 +590,21 @@ struct InterludeDecal: View {
     let tint: Color
 
     var body: some View {
-        Image(systemName: symbolName)
-            .font(.title2)
-            .foregroundStyle(.white)
-            .frame(width: 52, height: 52)
-            .background(tint, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .accessibilityHidden(true)
+        Group {
+            if InterludeIcon.isEmoji(symbolName) {
+                Text(symbolName)
+                    .font(.title2)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.4)
+            } else {
+                Image(systemName: symbolName)
+                    .font(.title2)
+                    .foregroundStyle(.white)
+            }
+        }
+        .frame(width: 52, height: 52)
+        .background(tint, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .accessibilityHidden(true)
     }
 }
 
@@ -1000,9 +728,9 @@ private struct SwipeToRemoveModifier: ViewModifier {
 
 #Preview("With interludes") {
     ContentView(previewInterludes: [
-        SavedInterlude(name: "Look away", symbolName: "eye", tint: DaylightTheme.sky, tintName: "sky", type: .interval, repeatMinutes: 20),
-        SavedInterlude(name: "Breathing", symbolName: "lungs", tint: DaylightTheme.lilac, tintName: "lilac", type: .interval, repeatMinutes: 60, durationMinutes: 1),
-        SavedInterlude(name: "Take a break", symbolName: "cup.and.saucer", tint: DaylightTheme.amber, tintName: "amber", type: .timer, durationMinutes: 5),
+        SavedInterlude(name: "Look away", symbolName: "eye", tint: DaylightTheme.sky, tintName: "sky", repeatMinutes: 20),
+        SavedInterlude(name: "Breathing", symbolName: "lungs", tint: DaylightTheme.lilac, tintName: "lilac", repeatMinutes: 60),
+        SavedInterlude(name: "Take a break", symbolName: "cup.and.saucer", tint: DaylightTheme.amber, tintName: "amber", repeatMinutes: 60),
     ])
 }
 

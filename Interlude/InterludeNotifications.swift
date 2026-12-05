@@ -6,60 +6,96 @@ enum InterludeNotifications {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
 
+    /// One repeating notification per active interlude. Snoozed interludes get a short run of notifications that starts when the snooze ends, so they resume if the app is not open.
     static func sync(_ interludes: [SavedInterlude]) {
+        if interludes.contains(where: \.isEnabled) {
+            requestAccess()
+        }
         let center = UNUserNotificationCenter.current()
+        let now = Date()
+        let slots = max(1, 48 / max(interludes.filter(\.isEnabled).count, 1))
         center.getPendingNotificationRequests { requests in
-            let stale = requests.map(\.identifier).filter { $0.hasPrefix("interlude.") && $0.hasSuffix(".start") }
-            center.removePendingNotificationRequests(withIdentifiers: stale)
-            for interlude in interludes {
-                guard let request = startRequest(for: interlude) else { continue }
-                center.add(request)
+            let pending = requests.filter { $0.identifier.hasPrefix("interlude.") }
+            var keep: Set<String> = []
+            for interlude in interludes where interlude.isEnabled {
+                schedule(interlude, now: now, slots: slots, pending: pending, keep: &keep, center: center)
+            }
+            let stale = pending.map(\.identifier).filter { !keep.contains($0) }
+            if !stale.isEmpty {
+                center.removePendingNotificationRequests(withIdentifiers: stale)
             }
         }
     }
 
-    static func scheduleCompletion(_ interlude: SavedInterlude, at date: Date) {
-        let center = UNUserNotificationCenter.current()
-        let identifier = completionIdentifier(interlude.id)
-        center.removePendingNotificationRequests(withIdentifiers: [identifier])
-        guard interlude.alertsEnabled, interlude.isRunning else { return }
-        let remaining = interlude.remaining(at: date)
-        guard remaining >= 1 else { return }
-        let content = content(for: interlude)
-        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: remaining, repeats: false)
-        center.add(UNNotificationRequest(identifier: identifier, content: content, trigger: trigger))
-    }
-
-    static func cancelCompletion(_ id: UUID) {
-        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [completionIdentifier(id)])
-    }
-
-    private static func startRequest(for interlude: SavedInterlude) -> UNNotificationRequest? {
-        guard interlude.alertsEnabled,
-              interlude.isEnabled,
-              interlude.runStyle == .automatic,
-              !interlude.didFinishSingle else {
-            return nil
+    private static func schedule(
+        _ interlude: SavedInterlude,
+        now: Date,
+        slots: Int,
+        pending: [UNNotificationRequest],
+        keep: inout Set<String>,
+        center: UNUserNotificationCenter
+    ) {
+        let interval = TimeInterval(max(interlude.repeatMinutes, 1) * 60)
+        let identifier = identifier(for: interlude.id)
+        guard interlude.isSnoozed(at: now), let until = interlude.snoozedUntil else {
+            if let existing = pending.first(where: { $0.identifier == identifier }),
+               matchesRepeating(existing, name: interlude.name, body: interlude.detail, seconds: interval) {
+                keep.insert(identifier)
+                return
+            }
+            let trigger = UNTimeIntervalNotificationTrigger(timeInterval: interval, repeats: true)
+            center.add(UNNotificationRequest(identifier: identifier, content: content(for: interlude), trigger: trigger))
+            keep.insert(identifier)
+            return
         }
-        var components = DateComponents()
-        components.minute = interlude.startMark.rawValue
-        components.second = 0
-        let trigger = UNCalendarNotificationTrigger(
-            dateMatching: components,
-            repeats: interlude.occurrence == .recurring
-        )
-        let content = content(for: interlude)
-        return UNNotificationRequest(identifier: "interlude.\(interlude.id.uuidString).start", content: content, trigger: trigger)
+
+        var next = until
+        if next.timeIntervalSince(now) < 1 {
+            next = now.addingTimeInterval(interval)
+        }
+        for index in 0..<slots {
+            let fire = next.addingTimeInterval(interval * Double(index))
+            let id = "\(identifier).\(index)"
+            if let existing = pending.first(where: { $0.identifier == id }),
+               matchesFire(existing, at: fire, name: interlude.name, body: interlude.detail) {
+                keep.insert(id)
+                continue
+            }
+            let delay = max(1, fire.timeIntervalSince(now))
+            let trigger = UNTimeIntervalNotificationTrigger(timeInterval: delay, repeats: false)
+            center.add(UNNotificationRequest(identifier: id, content: content(for: interlude), trigger: trigger))
+            keep.insert(id)
+        }
+    }
+
+    private static func matchesRepeating(_ request: UNNotificationRequest, name: String, body: String, seconds: TimeInterval) -> Bool {
+        guard let trigger = request.trigger as? UNTimeIntervalNotificationTrigger else { return false }
+        return trigger.repeats
+            && trigger.timeInterval == seconds
+            && request.content.title == name
+            && request.content.body == body
+    }
+
+    private static func matchesFire(_ request: UNNotificationRequest, at fire: Date, name: String, body: String) -> Bool {
+        guard let trigger = request.trigger as? UNTimeIntervalNotificationTrigger,
+              !trigger.repeats,
+              let upcoming = trigger.nextTriggerDate() else {
+            return false
+        }
+        return abs(upcoming.timeIntervalSince(fire)) < 2
+            && request.content.title == name
+            && request.content.body == body
     }
 
     private static func content(for interlude: SavedInterlude) -> UNMutableNotificationContent {
         let content = UNMutableNotificationContent()
         content.title = interlude.name
+        content.body = interlude.detail
         content.sound = .default
         return content
     }
 
-    private static func completionIdentifier(_ id: UUID) -> String {
-        "interlude.\(id.uuidString).done"
+    private static func identifier(for id: UUID) -> String {
+        "interlude.\(id.uuidString)"
     }
 }

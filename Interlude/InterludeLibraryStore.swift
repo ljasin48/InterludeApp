@@ -7,20 +7,68 @@ struct InterludeRecord: Codable, Identifiable {
     var symbolName: String
     var tintName: String
     var detail: String
-    var type: String
     var repeatMinutes: Int
-    var durationMinutes: Int?
-    var runStyle: String
-    var startMark: Int
-    var occurrence: String
-    var notificationPreference: String? = nil
-    var alertsEnabled: Bool? = nil
     var isEnabled: Bool
-    var didFinishSingle: Bool
-    var isRunning: Bool? = nil
-    var cycleSeconds: TimeInterval? = nil
-    var cycleEnd: Date? = nil
-    var pausedElapsed: TimeInterval? = nil
+    var snoozedUntil: Date?
+
+    /// Older libraries stored a timer length here when repeatMinutes was 0.
+    private var legacyDurationMinutes: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, symbolName, tintName, detail, repeatMinutes, isEnabled, snoozedUntil
+        case legacyDurationMinutes = "durationMinutes"
+    }
+
+    init(
+        id: UUID,
+        name: String,
+        symbolName: String,
+        tintName: String,
+        detail: String,
+        repeatMinutes: Int,
+        isEnabled: Bool,
+        snoozedUntil: Date?
+    ) {
+        self.id = id
+        self.name = name
+        self.symbolName = symbolName
+        self.tintName = tintName
+        self.detail = detail
+        self.repeatMinutes = repeatMinutes
+        self.isEnabled = isEnabled
+        self.snoozedUntil = snoozedUntil
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        name = try container.decode(String.self, forKey: .name)
+        symbolName = try container.decodeIfPresent(String.self, forKey: .symbolName) ?? "timer"
+        tintName = try container.decodeIfPresent(String.self, forKey: .tintName) ?? "pine"
+        detail = try container.decodeIfPresent(String.self, forKey: .detail) ?? ""
+        repeatMinutes = try container.decodeIfPresent(Int.self, forKey: .repeatMinutes) ?? 0
+        legacyDurationMinutes = try container.decodeIfPresent(Int.self, forKey: .legacyDurationMinutes)
+        isEnabled = try container.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true
+        snoozedUntil = try container.decodeIfPresent(Date.self, forKey: .snoozedUntil)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(name, forKey: .name)
+        try container.encode(symbolName, forKey: .symbolName)
+        try container.encode(tintName, forKey: .tintName)
+        try container.encode(detail, forKey: .detail)
+        try container.encode(repeatMinutes, forKey: .repeatMinutes)
+        try container.encode(isEnabled, forKey: .isEnabled)
+        try container.encode(snoozedUntil, forKey: .snoozedUntil)
+    }
+
+    /// Timers had no repeat, so their old length becomes the notification interval.
+    var intervalMinutes: Int {
+        let minutes = repeatMinutes > 0 ? repeatMinutes : (legacyDurationMinutes ?? 25)
+        return min(180, max(1, minutes))
+    }
 }
 
 enum InterludeLibraryStore {
@@ -28,7 +76,6 @@ enum InterludeLibraryStore {
     static let storageKey = "interludes"
 
     static func save(_ interludes: [SavedInterlude]) {
-        let now = Date()
         let records = interludes.map { interlude in
             InterludeRecord(
                 id: interlude.id,
@@ -36,19 +83,9 @@ enum InterludeLibraryStore {
                 symbolName: interlude.symbolName,
                 tintName: interlude.tintName,
                 detail: interlude.detail,
-                type: interlude.type.rawValue,
                 repeatMinutes: interlude.repeatMinutes,
-                durationMinutes: interlude.durationMinutes,
-                runStyle: interlude.runStyle.rawValue,
-                startMark: interlude.startMark.rawValue,
-                occurrence: interlude.occurrence.rawValue,
-                alertsEnabled: interlude.alertsEnabled,
                 isEnabled: interlude.isEnabled,
-                didFinishSingle: interlude.didFinishSingle,
-                isRunning: interlude.isRunning,
-                cycleSeconds: interlude.cycleSeconds,
-                cycleEnd: interlude.isRunning ? now.addingTimeInterval(interlude.remaining(at: now)) : nil,
-                pausedElapsed: interlude.isRunning ? 0 : interlude.elapsed(at: now)
+                snoozedUntil: interlude.snoozedUntil
             )
         }
         guard let data = try? JSONEncoder().encode(records) else { return }
@@ -62,28 +99,16 @@ enum InterludeLibraryStore {
             return []
         }
         return records.map { record in
-            var interlude = SavedInterlude(
+            SavedInterlude(
                 id: record.id,
                 name: record.name,
                 symbolName: record.symbolName,
                 tint: DaylightTheme.color(named: record.tintName),
                 tintName: record.tintName,
-                type: InterludeType(rawValue: record.type) ?? .interval,
-                repeatMinutes: record.repeatMinutes,
-                durationMinutes: record.durationMinutes,
-                runStyle: RunStyle(rawValue: record.runStyle) ?? .manual,
-                startMark: StartMark(rawValue: record.startMark) ?? .onTheHour,
-                occurrence: Occurrence(rawValue: record.occurrence) ?? .recurring,
-                alertsEnabled: record.alertsEnabled ?? (record.notificationPreference != nil && record.notificationPreference != "Off")
+                repeatMinutes: record.intervalMinutes,
+                isEnabled: record.isEnabled,
+                snoozedUntil: record.snoozedUntil.flatMap { $0 > Date() ? $0 : nil }
             )
-            interlude.isEnabled = record.isEnabled
-            interlude.didFinishSingle = record.didFinishSingle
-            interlude.restorePlayback(
-                isRunning: record.isRunning ?? false,
-                elapsed: record.pausedElapsed ?? 0,
-                cycleEnd: record.cycleEnd
-            )
-            return interlude
         }
     }
 }

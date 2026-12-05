@@ -1,106 +1,57 @@
 import WidgetKit
 import SwiftUI
 
-struct WidgetInterlude: Codable, Identifiable {
+struct WidgetInterlude: Decodable, Identifiable {
     var id: UUID
     var name: String
     var symbolName: String
     var tintName: String
     var detail: String
-    var runStyle: String? = nil
-    var startMark: Int? = nil
-    var isEnabled: Bool? = nil
-    var didFinishSingle: Bool? = nil
-    var isRunning: Bool? = nil
-    var cycleSeconds: TimeInterval? = nil
-    var cycleEnd: Date? = nil
-    var pausedElapsed: TimeInterval? = nil
+    var isEnabled: Bool?
+    var snoozedUntil: Date?
 
-    var cycleLength: TimeInterval {
-        let seconds = cycleSeconds ?? 60
-        return seconds > 0 ? seconds : 60
+    init(
+        id: UUID,
+        name: String,
+        symbolName: String,
+        tintName: String,
+        detail: String,
+        isEnabled: Bool? = true,
+        snoozedUntil: Date? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.symbolName = symbolName
+        self.tintName = tintName
+        self.detail = detail
+        self.isEnabled = isEnabled
+        self.snoozedUntil = snoozedUntil
     }
 
-    func isActivelyRunning(at date: Date) -> Bool {
-        guard isRunning == true, let cycleEnd else { return false }
-        return cycleEnd > date
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        name = try container.decode(String.self, forKey: .name)
+        symbolName = try container.decodeIfPresent(String.self, forKey: .symbolName) ?? "circle"
+        tintName = try container.decodeIfPresent(String.self, forKey: .tintName) ?? "pine"
+        detail = try container.decodeIfPresent(String.self, forKey: .detail) ?? ""
+        isEnabled = try container.decodeIfPresent(Bool.self, forKey: .isEnabled)
+        snoozedUntil = try container.decodeIfPresent(Date.self, forKey: .snoozedUntil)
     }
 
-    /// Automatic and idle, so the bar counts toward the next start mark.
-    func waitsForStart(at date: Date) -> Bool {
-        guard runStyle == "Automatic", isEnabled ?? true, didFinishSingle != true, !isActivelyRunning(at: date) else {
-            return false
+    func statusDetail(at date: Date) -> String {
+        if isEnabled == false {
+            return "Off \u{00B7} \(detail)"
         }
-        if isRunning == true {
-            return true
+        if let snoozedUntil, snoozedUntil > date {
+            return "Snoozed \u{00B7} \(detail)"
         }
-        let elapsed = pausedElapsed ?? 0
-        return elapsed <= 0 || elapsed >= cycleLength - 0.5
+        return detail
     }
 
-    func nextStart(after date: Date) -> Date {
-        let calendar = Calendar.current
-        var components = calendar.dateComponents([.year, .month, .day, .hour], from: date)
-        components.minute = startMark ?? 0
-        components.second = 0
-        let mark = calendar.date(from: components) ?? date
-        if mark.timeIntervalSince(date) > -1 {
-            return mark
-        }
-        return calendar.date(byAdding: .hour, value: 1, to: mark) ?? mark.addingTimeInterval(3600)
+    private enum CodingKeys: String, CodingKey {
+        case id, name, symbolName, tintName, detail, isEnabled, snoozedUntil
     }
-
-    func bar(at date: Date) -> WidgetBar {
-        if isActivelyRunning(at: date), let end = cycleEnd {
-            let start = end.addingTimeInterval(-cycleLength)
-            if start < end {
-                return .live(start...end)
-            }
-        }
-        if waitsForStart(at: date) {
-            let end = nextStart(after: date)
-            let start = calendarStart(before: end)
-            if start < end {
-                return .live(start...end)
-            }
-        }
-        let elapsed = min(cycleLength, max(0, pausedElapsed ?? 0))
-        let value = elapsed / cycleLength
-        return .fraction(value, Self.clock(cycleLength - elapsed))
-    }
-
-    /// When the widget should reload so a countdown can become a running cycle, or the reverse.
-    func refreshDate(after date: Date) -> Date? {
-        if isActivelyRunning(at: date), let cycleEnd, cycleEnd > date {
-            return cycleEnd
-        }
-        guard waitsForStart(at: date) else { return nil }
-        let start = nextStart(after: date)
-        if start.timeIntervalSince(date) < 1 {
-            return date.addingTimeInterval(2)
-        }
-        return start
-    }
-
-    private func calendarStart(before end: Date) -> Date {
-        Calendar.current.date(byAdding: .hour, value: -1, to: end) ?? end.addingTimeInterval(-3600)
-    }
-
-    static func clock(_ seconds: TimeInterval) -> String {
-        let total = max(0, Int(seconds.rounded(.up)))
-        let hours = total / 3600
-        let minutes = (total % 3600) / 60
-        let secs = total % 60
-        if hours > 0 {
-            return String(format: "%d:%02d:%02d", hours, minutes, secs)
-        }
-        return String(format: "%d:%02d", minutes, secs)
-    }
-}
-
-enum WidgetBar {
-    case live(ClosedRange<Date>)
-    case fraction(Double, String)
 }
 
 struct InterludeEntry: TimelineEntry {
@@ -127,7 +78,7 @@ struct Provider: TimelineProvider {
 
     private func nextRefresh(_ interludes: [WidgetInterlude], after now: Date) -> Date {
         let fallback = Calendar.current.date(byAdding: .minute, value: 15, to: now) ?? now.addingTimeInterval(900)
-        let dates = interludes.compactMap { $0.refreshDate(after: now) }.filter { $0 > now }
+        let dates = interludes.compactMap(\.snoozedUntil).filter { $0 > now }
         guard let soonest = dates.min() else { return fallback }
         return min(soonest, fallback)
     }
@@ -141,12 +92,12 @@ struct Provider: TimelineProvider {
     }
 
     static let samples: [WidgetInterlude] = [
-        WidgetInterlude(id: UUID(), name: "Look away", symbolName: "eye", tintName: "sky", detail: "Every 20 min", cycleSeconds: 1200),
-        WidgetInterlude(id: UUID(), name: "Breathing", symbolName: "lungs", tintName: "lilac", detail: "Every hour \u{00B7} 1 min", cycleSeconds: 60),
-        WidgetInterlude(id: UUID(), name: "Take a break", symbolName: "cup.and.saucer", tintName: "amber", detail: "5 min timer", cycleSeconds: 300),
-        WidgetInterlude(id: UUID(), name: "Drink water", symbolName: "drop.fill", tintName: "water", detail: "Every hour \u{00B7} On the hour", runStyle: "Automatic", startMark: 0, isEnabled: true, didFinishSingle: false, isRunning: false, cycleSeconds: 3600),
-        WidgetInterlude(id: UUID(), name: "Stretch", symbolName: "figure.flexibility", tintName: "rose", detail: "Every 30 min", cycleSeconds: 1800),
-        WidgetInterlude(id: UUID(), name: "Stand up", symbolName: "figure.walk", tintName: "leaf", detail: "Every 45 min", cycleSeconds: 2700),
+        WidgetInterlude(id: UUID(), name: "Look away", symbolName: "eye", tintName: "sky", detail: "Every 20 min"),
+        WidgetInterlude(id: UUID(), name: "Breathing", symbolName: "lungs", tintName: "lilac", detail: "Every hour"),
+        WidgetInterlude(id: UUID(), name: "Take a break", symbolName: "cup.and.saucer", tintName: "amber", detail: "Every hour"),
+        WidgetInterlude(id: UUID(), name: "Drink water", symbolName: "drop.fill", tintName: "water", detail: "Every hour"),
+        WidgetInterlude(id: UUID(), name: "Stretch", symbolName: "figure.flexibility", tintName: "rose", detail: "Every 30 min"),
+        WidgetInterlude(id: UUID(), name: "Stand up", symbolName: "figure.walk", tintName: "leaf", detail: "Every 45 min"),
     ]
 }
 
@@ -185,7 +136,7 @@ struct InterludeWidgetEntryView: View {
 
     private var fittedRows: some View {
         GeometryReader { proxy in
-            let count = max(1, Int(proxy.size.height / 56))
+            let count = max(1, Int(proxy.size.height / 40))
             rows(Array(entry.interludes.prefix(count)))
         }
     }
@@ -212,21 +163,16 @@ struct InterludeWidgetEntryView: View {
 
     private func featured(_ interlude: WidgetInterlude) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Image(systemName: interlude.symbolName)
-                .font(.title2)
-                .foregroundStyle(.white)
-                .frame(width: 40, height: 40)
-                .background(tint(interlude.tintName), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            symbolIcon(interlude.symbolName, font: .title2, side: 40, corner: 12, fill: tint(interlude.tintName))
             Text(interlude.name)
                 .font(.headline)
                 .foregroundStyle(titleColor)
                 .lineLimit(2)
-            Text(interlude.detail)
+            Text(interlude.statusDetail(at: entry.date))
                 .font(.caption)
                 .foregroundStyle(tint(interlude.tintName))
                 .lineLimit(2)
-            Spacer(minLength: 4)
-            progress(interlude, prominent: true)
+            Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
     }
@@ -234,55 +180,39 @@ struct InterludeWidgetEntryView: View {
     private func rows(_ interludes: [WidgetInterlude]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(interludes) { interlude in
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 8) {
-                        Image(systemName: interlude.symbolName)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .frame(width: 28, height: 28)
-                            .background(tint(interlude.tintName), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(interlude.name)
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(titleColor)
-                                .lineLimit(1)
-                            Text(interlude.detail)
-                                .font(.caption2)
-                                .foregroundStyle(tint(interlude.tintName))
-                                .lineLimit(1)
-                        }
-                        Spacer(minLength: 0)
+                HStack(spacing: 8) {
+                    symbolIcon(interlude.symbolName, font: .caption.weight(.semibold), side: 28, corner: 8, fill: tint(interlude.tintName))
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(interlude.name)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(titleColor)
+                            .lineLimit(1)
+                        Text(interlude.statusDetail(at: entry.date))
+                            .font(.caption2)
+                            .foregroundStyle(tint(interlude.tintName))
+                            .lineLimit(1)
                     }
-                    progress(interlude, prominent: false)
+                    Spacer(minLength: 0)
                 }
             }
         }
     }
 
-    private func progress(_ interlude: WidgetInterlude, prominent: Bool) -> some View {
-        let labelFont: Font = prominent ? .subheadline.monospacedDigit() : .caption2.monospacedDigit()
-        return HStack(spacing: 8) {
-            switch interlude.bar(at: entry.date) {
-            case .live(let range):
-                ProgressView(timerInterval: range, countsDown: false) {
-                    EmptyView()
-                } currentValueLabel: {
-                    EmptyView()
-                }
-                .tint(barTint(interlude.tintName))
-                Text(range.upperBound, style: .timer)
-                    .font(labelFont)
-                    .foregroundStyle(barTint(interlude.tintName))
+    private func symbolIcon(_ name: String, font: Font, side: CGFloat, corner: CGFloat, fill: Color) -> some View {
+        Group {
+            if name.unicodeScalars.contains(where: { !$0.isASCII }) {
+                Text(name)
+                    .font(font)
                     .lineLimit(1)
-            case .fraction(let value, let label):
-                ProgressView(value: value)
-                    .tint(barTint(interlude.tintName))
-                Text(label)
-                    .font(labelFont)
-                    .foregroundStyle(barTint(interlude.tintName))
-                    .lineLimit(1)
+                    .minimumScaleFactor(0.4)
+            } else {
+                Image(systemName: name)
+                    .font(font)
+                    .foregroundStyle(.white)
             }
         }
+        .frame(width: side, height: side)
+        .background(fill, in: RoundedRectangle(cornerRadius: corner, style: .continuous))
     }
 
     private var titleColor: Color {
@@ -293,10 +223,6 @@ struct InterludeWidgetEntryView: View {
         WidgetPalette.color(named: name)
     }
 
-    private func barTint(_ name: String) -> Color {
-        let base = WidgetPalette.color(named: name)
-        return colorScheme == .dark ? base.mix(with: .white, by: 0.62) : base
-    }
 }
 
 enum WidgetAddLink {
@@ -345,7 +271,7 @@ struct InterludeWidget: Widget {
                 }
         }
         .configurationDisplayName("Interludes")
-        .description("Your interludes on the Home Screen.")
+        .description("Your interlude reminders on the Home Screen.")
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge, .systemExtraLarge])
     }
 }
