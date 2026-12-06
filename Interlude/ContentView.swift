@@ -404,7 +404,7 @@ enum InterludeSchedule {
     }
 
     private static func compose(hours: Int, minutePart: Int) -> Int {
-        var hours = min(maxHours, max(0, hours))
+        let hours = min(maxHours, max(0, hours))
         var minutePart = min(55, max(0, minutePart))
         if hours == 0, minutePart == 0 {
             minutePart = minuteStep
