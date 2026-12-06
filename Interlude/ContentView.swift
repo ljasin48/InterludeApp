@@ -43,14 +43,14 @@ enum DaylightTheme {
     }
 
     static let swatches: [DaylightSwatch] = [
-        DaylightSwatch(name: "pine", color: pine),
-        DaylightSwatch(name: "leaf", color: leaf),
-        DaylightSwatch(name: "amber", color: amber),
-        DaylightSwatch(name: "sky", color: sky),
-        DaylightSwatch(name: "water", color: water),
-        DaylightSwatch(name: "rose", color: rose),
-        DaylightSwatch(name: "lilac", color: lilac),
         DaylightSwatch(name: "tomato", color: tomato),
+        DaylightSwatch(name: "amber", color: amber),
+        DaylightSwatch(name: "leaf", color: leaf),
+        DaylightSwatch(name: "pine", color: pine),
+        DaylightSwatch(name: "water", color: water),
+        DaylightSwatch(name: "sky", color: sky),
+        DaylightSwatch(name: "lilac", color: lilac),
+        DaylightSwatch(name: "rose", color: rose),
     ]
 }
 

@@ -44,7 +44,11 @@ struct InterludeConfiguration: View {
             InterludeNotifications.requestAccess()
         }
         .sheet(isPresented: $showsIconPicker) {
-            IconPicker(selection: $interlude.symbolName, tint: interlude.tint)
+            IconPicker(
+                selection: $interlude.symbolName,
+                tintName: $interlude.tintName,
+                tint: $interlude.tint
+            )
         }
     }
 
@@ -70,8 +74,6 @@ struct InterludeConfiguration: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            appearanceControls
-
             intervalControls
 
             activeHoursControls
@@ -95,38 +97,6 @@ struct InterludeConfiguration: View {
                     .accessibilityHidden(true)
                 }
             }
-    }
-
-    private var appearanceControls: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Color")
-                .font(.subheadline)
-                .foregroundStyle(DaylightTheme.detailColor(interlude.tint, for: colorScheme))
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(DaylightTheme.swatches) { swatch in
-                        Button {
-                            interlude.tintName = swatch.name
-                            interlude.tint = swatch.color
-                        } label: {
-                            Circle()
-                                .fill(swatch.color)
-                                .frame(width: 28, height: 28)
-                                .overlay {
-                                    if interlude.tintName == swatch.name {
-                                        Circle()
-                                            .strokeBorder(DaylightTheme.titleColor(for: colorScheme), lineWidth: 2)
-                                            .padding(2)
-                                    }
-                                }
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(swatch.name)
-                        .accessibilityAddTraits(interlude.tintName == swatch.name ? .isSelected : [])
-                    }
-                }
-            }
-        }
     }
 
     private var intervalControls: some View {
@@ -370,7 +340,8 @@ import AppKit
 
 private struct IconPicker: View {
     @Binding var selection: String
-    let tint: Color
+    @Binding var tintName: String
+    @Binding var tint: Color
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
@@ -388,6 +359,7 @@ private struct IconPicker: View {
                         .font(.headline)
                         .foregroundStyle(DaylightTheme.titleColor(for: colorScheme))
                 }
+                colorChoices
                 LazyVGrid(columns: columns, spacing: 12) {
                     ForEach(InterludeSymbol.options, id: \.self) { symbol in
                         Button {
@@ -431,6 +403,38 @@ private struct IconPicker: View {
                 NSApplication.shared.orderFrontCharacterPalette(nil)
             }
             #endif
+        }
+    }
+
+    private var colorChoices: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Color")
+                .font(.subheadline)
+                .foregroundStyle(DaylightTheme.detailColor(tint, for: colorScheme))
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(DaylightTheme.swatches) { swatch in
+                        Button {
+                            tintName = swatch.name
+                            tint = swatch.color
+                        } label: {
+                            Circle()
+                                .fill(swatch.color)
+                                .frame(width: 28, height: 28)
+                                .overlay {
+                                    if tintName == swatch.name {
+                                        Circle()
+                                            .strokeBorder(DaylightTheme.titleColor(for: colorScheme), lineWidth: 2)
+                                            .padding(2)
+                                    }
+                                }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(swatch.name)
+                        .accessibilityAddTraits(tintName == swatch.name ? .isSelected : [])
+                    }
+                }
+            }
         }
     }
 
