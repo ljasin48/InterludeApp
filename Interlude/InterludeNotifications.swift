@@ -66,7 +66,7 @@ enum InterludeNotifications {
 
         guard interlude.isSnoozed(at: now), let until = interlude.snoozedUntil else {
             if let existing = pending.first(where: { $0.identifier == identifier }),
-               matchesRepeating(existing, name: interlude.name, body: interlude.detail, seconds: interval) {
+               matchesRepeating(existing, name: interlude.name, body: "", seconds: interval) {
                 keep.insert(identifier)
                 return
             }
@@ -98,7 +98,7 @@ enum InterludeNotifications {
         for mark in marks {
             let id = markIdentifier(identifier, mark: mark)
             if let existing = pending.first(where: { $0.identifier == id }),
-               matchesMark(existing, mark: mark, name: interlude.name, body: interlude.detail) {
+               matchesMark(existing, mark: mark, name: interlude.name, body: "") {
                 keep.insert(id)
                 continue
             }
@@ -126,7 +126,7 @@ enum InterludeNotifications {
         for (index, fire) in fires.enumerated() {
             let id = "\(identifier).\(index)"
             if let existing = pending.first(where: { $0.identifier == id }),
-               matchesFire(existing, at: fire, name: interlude.name, body: interlude.detail) {
+               matchesFire(existing, at: fire, name: interlude.name, body: "") {
                 keep.insert(id)
                 continue
             }
@@ -175,7 +175,6 @@ enum InterludeNotifications {
     private static func content(for interlude: SavedInterlude) -> UNMutableNotificationContent {
         let content = UNMutableNotificationContent()
         content.title = interlude.name
-        content.body = interlude.detail
         content.sound = .default
         return content
     }

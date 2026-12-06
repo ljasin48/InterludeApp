@@ -555,7 +555,7 @@ struct ContentView: View {
                 Text("Interlude")
                     .font(.largeTitle.weight(.semibold))
                     .foregroundStyle(DaylightTheme.titleColor(for: colorScheme))
-                Text("A notification at each interval.")
+                Text("Scheduled notifications")
                     .font(.title3)
                     .foregroundStyle(DaylightTheme.titleColor(for: colorScheme).opacity(0.72))
             }

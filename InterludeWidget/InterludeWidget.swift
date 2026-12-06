@@ -12,6 +12,9 @@ struct WidgetInterlude: Decodable, Identifiable {
     var activeWeekdays: Set<Int>
     var activeStartMinutes: Int
     var activeEndMinutes: Int
+    var repeatMinutes: Int
+    var startMinute: Int?
+    var phaseAnchor: Date
 
     init(
         id: UUID,
@@ -23,7 +26,10 @@ struct WidgetInterlude: Decodable, Identifiable {
         snoozedUntil: Date? = nil,
         activeWeekdays: Set<Int> = [1, 2, 3, 4, 5, 6, 7],
         activeStartMinutes: Int = 0,
-        activeEndMinutes: Int = 0
+        activeEndMinutes: Int = 0,
+        repeatMinutes: Int = 20,
+        startMinute: Int? = nil,
+        phaseAnchor: Date = Date()
     ) {
         self.id = id
         self.name = name
@@ -35,6 +41,9 @@ struct WidgetInterlude: Decodable, Identifiable {
         self.activeWeekdays = activeWeekdays.filter { (1...7).contains($0) }
         self.activeStartMinutes = Self.dayMinute(activeStartMinutes)
         self.activeEndMinutes = Self.dayMinute(activeEndMinutes)
+        self.repeatMinutes = max(repeatMinutes, 1)
+        self.startMinute = startMinute
+        self.phaseAnchor = phaseAnchor
     }
 
     init(from decoder: Decoder) throws {
@@ -53,6 +62,9 @@ struct WidgetInterlude: Decodable, Identifiable {
         }
         activeStartMinutes = Self.dayMinute(try container.decodeIfPresent(Int.self, forKey: .activeStartMinutes) ?? 0)
         activeEndMinutes = Self.dayMinute(try container.decodeIfPresent(Int.self, forKey: .activeEndMinutes) ?? 0)
+        repeatMinutes = max(try container.decodeIfPresent(Int.self, forKey: .repeatMinutes) ?? 25, 1)
+        startMinute = try container.decodeIfPresent(Int.self, forKey: .startMinute)
+        phaseAnchor = try container.decodeIfPresent(Date.self, forKey: .phaseAnchor) ?? Date()
     }
 
     func isAvailable(at date: Date) -> Bool {
@@ -61,17 +73,31 @@ struct WidgetInterlude: Decodable, Identifiable {
         return isInsideWindow(at: date)
     }
 
-    func statusDetail(at date: Date) -> String {
-        if isEnabled == false {
-            return "Off \u{00B7} \(detail)"
+    /// Elapsed fraction of the current interval. The bar fills as the alert gets closer.
+    func fillFraction(at date: Date) -> Double {
+        guard let next = nextTrigger(after: date) else { return 0 }
+        let remaining = next.timeIntervalSince(date)
+        guard remaining.isFinite, remaining > 0 else { return 1 }
+        let interval = TimeInterval(max(repeatMinutes, 1) * 60)
+        return 1 - min(1, remaining / max(interval, remaining))
+    }
+
+    func nextTrigger(after date: Date, calendar: Calendar = .current) -> Date? {
+        guard isEnabled != false, !activeWeekdays.isEmpty else { return nil }
+        let earliest = snoozedUntil.flatMap { $0 > date ? $0 : nil } ?? date
+        let interval = TimeInterval(max(repeatMinutes, 1) * 60)
+        let alwaysOn = activeWeekdays.count == 7 && activeStartMinutes == activeEndMinutes
+        if alwaysOn, let startMinute {
+            return Self.nextClockMinute(startMinute, after: earliest, calendar: calendar)
         }
-        if !isInsideWindow(at: date) {
-            return "Disabled \u{00B7} \(detail)"
+        var next = startMinute.map { Self.nextClockMinute($0, after: earliest, calendar: calendar) }
+            ?? Self.nextPhaseFire(anchor: phaseAnchor, interval: interval, after: earliest)
+        if alwaysOn { return next }
+        for _ in 0..<20_000 {
+            if isInsideWindow(at: next, calendar: calendar) { return next }
+            next = next.addingTimeInterval(interval)
         }
-        if let snoozedUntil, snoozedUntil > date {
-            return "Snoozed \u{00B7} \(detail)"
-        }
-        return detail
+        return nil
     }
 
     func nextWindowChange(after date: Date, calendar: Calendar = .current) -> Date? {
@@ -119,15 +145,39 @@ struct WidgetInterlude: Decodable, Identifiable {
         ((minutes % 1440) + 1440) % 1440
     }
 
+    private static func nextPhaseFire(anchor: Date, interval: TimeInterval, after date: Date) -> Date {
+        let interval = max(interval, 1)
+        let elapsed = date.timeIntervalSince(anchor)
+        let steps = Int(elapsed / interval) + 1
+        return anchor.addingTimeInterval(interval * Double(max(steps, 1)))
+    }
+
+    private static func nextClockMinute(_ minute: Int, after date: Date, calendar: Calendar) -> Date {
+        let minute = min(59, max(0, minute))
+        let parts = calendar.dateComponents([.year, .month, .day, .hour], from: date)
+        var target = DateComponents()
+        target.year = parts.year
+        target.month = parts.month
+        target.day = parts.day
+        target.hour = parts.hour
+        target.minute = minute
+        target.second = 0
+        let thisHour = calendar.date(from: target) ?? date
+        if thisHour > date { return thisHour }
+        return calendar.date(byAdding: .hour, value: 1, to: thisHour) ?? thisHour.addingTimeInterval(3600)
+    }
+
     private enum CodingKeys: String, CodingKey {
         case id, name, symbolName, tintName, detail, isEnabled, snoozedUntil
         case activeWeekdays, activeStartMinutes, activeEndMinutes
+        case repeatMinutes, startMinute, phaseAnchor
     }
 }
 
 struct InterludeEntry: TimelineEntry {
     let date: Date
     let interludes: [WidgetInterlude]
+    var selectedID: String? = nil
 }
 
 struct Provider: TimelineProvider {
@@ -136,31 +186,13 @@ struct Provider: TimelineProvider {
     }
 
     func getSnapshot(in context: Context, completion: @escaping (InterludeEntry) -> Void) {
-        let interludes = loadInterludes()
-        completion(InterludeEntry(date: .now, interludes: interludes.isEmpty ? Provider.samples : interludes))
+        let interludes = WidgetLibrary.load()
+        let shown = context.isPreview && interludes.isEmpty ? Provider.samples : interludes
+        completion(InterludeEntry(date: .now, interludes: shown))
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<InterludeEntry>) -> Void) {
-        let now = Date()
-        let interludes = loadInterludes()
-        let entry = InterludeEntry(date: now, interludes: interludes)
-        completion(Timeline(entries: [entry], policy: .after(nextRefresh(interludes, after: now))))
-    }
-
-    private func nextRefresh(_ interludes: [WidgetInterlude], after now: Date) -> Date {
-        let fallback = Calendar.current.date(byAdding: .minute, value: 15, to: now) ?? now.addingTimeInterval(900)
-        var dates = interludes.compactMap(\.snoozedUntil).filter { $0 > now }
-        dates.append(contentsOf: interludes.compactMap { $0.nextWindowChange(after: now) })
-        guard let soonest = dates.min() else { return fallback }
-        return min(soonest, fallback)
-    }
-
-    private func loadInterludes() -> [WidgetInterlude] {
-        guard let data = UserDefaults(suiteName: "group.com.loganjasin.Interlude")?.data(forKey: "interludes"),
-              let interludes = try? JSONDecoder().decode([WidgetInterlude].self, from: data) else {
-            return []
-        }
-        return interludes
+        completion(WidgetLibrary.timeline(for: WidgetLibrary.load()))
     }
 
     static let samples: [WidgetInterlude] = [
@@ -179,37 +211,43 @@ struct InterludeWidgetEntryView: View {
 
     var entry: InterludeEntry
 
+    private var visibleInterludes: [WidgetInterlude] {
+        entry.interludes.filter { $0.isAvailable(at: entry.date) }
+    }
+
+    private var selectedInterlude: WidgetInterlude? {
+        if let selectedID = entry.selectedID,
+           let match = entry.interludes.first(where: { $0.id.uuidString.caseInsensitiveCompare(selectedID) == .orderedSame }) {
+            return match
+        }
+        return entry.interludes.first { $0.isAvailable(at: entry.date) } ?? entry.interludes.first
+    }
+
     var body: some View {
         Group {
-            if entry.interludes.isEmpty {
-                emptyState
+            if family == .systemSmall {
+                if let interlude = selectedInterlude {
+                    featured(interlude)
+                        .opacity(interlude.isAvailable(at: entry.date) ? 1 : 0.72)
+                } else {
+                    emptyState
+                }
+            } else if visibleInterludes.isEmpty {
+                if entry.interludes.isEmpty {
+                    emptyState
+                }
             } else {
-                content
+                fittedRows
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
-    @ViewBuilder
-    private var content: some View {
-        switch family {
-        case .systemSmall:
-            if let interlude = entry.interludes.first {
-                featured(interlude)
-            }
-        case .systemMedium:
-            rows(Array(entry.interludes.prefix(3)))
-        case .systemLarge:
-            rows(Array(entry.interludes.prefix(6)))
-        default:
-            fittedRows
-        }
-    }
-
     private var fittedRows: some View {
-        GeometryReader { proxy in
-            let count = max(1, Int(proxy.size.height / 40))
-            rows(Array(entry.interludes.prefix(count)))
+        VerticalFit(spacing: 8) {
+            ForEach(visibleInterludes) { interlude in
+                row(interlude)
+            }
         }
     }
 
@@ -240,36 +278,43 @@ struct InterludeWidgetEntryView: View {
                 .font(.headline)
                 .foregroundStyle(titleColor)
                 .lineLimit(2)
-            Text(interlude.statusDetail(at: entry.date))
-                .font(.caption)
-                .foregroundStyle(tint(interlude.tintName))
-                .lineLimit(2)
             Spacer(minLength: 0)
+            progressBar(interlude)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-        .opacity(interlude.isAvailable(at: entry.date) ? 1 : 0.72)
     }
 
-    private func rows(_ interludes: [WidgetInterlude]) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ForEach(interludes) { interlude in
-                HStack(spacing: 8) {
-                    symbolIcon(interlude.symbolName, font: .caption.weight(.semibold), side: 28, corner: 8, fill: tint(interlude.tintName))
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(interlude.name)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(titleColor)
-                            .lineLimit(1)
-                        Text(interlude.statusDetail(at: entry.date))
-                            .font(.caption2)
-                            .foregroundStyle(tint(interlude.tintName))
-                            .lineLimit(1)
-                    }
-                    Spacer(minLength: 0)
-                }
-                .opacity(interlude.isAvailable(at: entry.date) ? 1 : 0.72)
+    private func row(_ interlude: WidgetInterlude) -> some View {
+        HStack(spacing: 8) {
+            symbolIcon(interlude.symbolName, font: .caption.weight(.semibold), side: 28, corner: 8, fill: tint(interlude.tintName))
+            VStack(alignment: .leading, spacing: 4) {
+                Text(interlude.name)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(titleColor)
+                    .lineLimit(1)
+                progressBar(interlude)
             }
+            Spacer(minLength: 0)
         }
+    }
+
+    private func progressBar(_ interlude: WidgetInterlude) -> some View {
+        Capsule()
+            .fill(tint(interlude.tintName).opacity(0.22))
+            .frame(height: 6)
+            .overlay(alignment: .leading) {
+                GeometryReader { proxy in
+                    Capsule()
+                        .fill(barColor(interlude.tintName))
+                        .frame(width: max(0, proxy.size.width * interlude.fillFraction(at: entry.date)))
+                }
+            }
+            .accessibilityHidden(true)
+    }
+
+    private func barColor(_ name: String) -> Color {
+        let tint = tint(name)
+        return colorScheme == .dark ? tint.mix(with: .white, by: 0.62) : tint
     }
 
     private func symbolIcon(_ name: String, font: Font, side: CGFloat, corner: CGFloat, fill: Color) -> some View {
@@ -334,19 +379,65 @@ private enum WidgetPalette {
     }
 }
 
+private struct VerticalFit: Layout {
+    var spacing: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        CGSize(width: proposal.width ?? 0, height: proposal.height ?? 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var y = bounds.minY
+        for subview in subviews {
+            let size = subview.sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
+            let first = y == bounds.minY
+            guard first || y + size.height <= bounds.maxY + 0.5 else {
+                subview.place(
+                    at: CGPoint(x: bounds.minX, y: bounds.maxY + 1),
+                    anchor: .topLeading,
+                    proposal: ProposedViewSize(width: 0, height: 0)
+                )
+                continue
+            }
+            subview.place(
+                at: CGPoint(x: bounds.minX, y: y),
+                anchor: .topLeading,
+                proposal: ProposedViewSize(width: bounds.width, height: size.height)
+            )
+            y += size.height + spacing
+        }
+    }
+}
+
 struct InterludeWidget: Widget {
     let kind: String = "InterludeWidget"
 
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: kind, provider: Provider()) { entry in
+        AppIntentConfiguration(kind: kind, intent: SelectInterludeIntent.self, provider: SmallProvider()) { entry in
             InterludeWidgetEntryView(entry: entry)
                 .containerBackground(for: .widget) {
                     WidgetBackground()
                 }
         }
         .configurationDisplayName("Interludes")
-        .description("Your interlude reminders on the Home Screen.")
+        .description("Enabled interludes. The small widget shows the one you choose.")
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge, .systemExtraLarge])
+    }
+}
+
+struct InterludeSmallWidget: Widget {
+    let kind: String = "InterludeSmallWidget"
+
+    var body: some WidgetConfiguration {
+        AppIntentConfiguration(kind: kind, intent: SelectInterludeIntent.self, provider: SmallProvider()) { entry in
+            InterludeWidgetEntryView(entry: entry)
+                .containerBackground(for: .widget) {
+                    WidgetBackground()
+                }
+        }
+        .configurationDisplayName("Interlude")
+        .description("One interlude. Touch and hold the widget to choose which one.")
+        .supportedFamilies([.systemSmall])
     }
 }
 
@@ -359,7 +450,7 @@ private struct WidgetBackground: View {
 }
 
 #Preview("Empty", as: .systemSmall) {
-    InterludeWidget()
+    InterludeSmallWidget()
 } timeline: {
     InterludeEntry(date: .now, interludes: [])
 }
