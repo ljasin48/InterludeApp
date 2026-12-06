@@ -538,13 +538,11 @@ struct ContentView: View {
                 if phase == .active {
                     openAddIfRequested()
                     InterludeNotifications.sync(interludes)
-                    alignPhaseAnchors()
                 }
             }
             .onAppear {
                 openAddIfRequested()
                 InterludeNotifications.sync(interludes)
-                alignPhaseAnchors()
             }
         }
     }
@@ -613,18 +611,6 @@ struct ContentView: View {
     private func openAddIfRequested() {
         if InterludeQuickAction.shared.consumeAdd() {
             isAdding = true
-        }
-    }
-
-    private func alignPhaseAnchors() {
-        let snapshot = interludes
-        InterludeNotifications.storedPhaseAnchors(matching: snapshot) { anchors in
-            for index in interludes.indices {
-                guard let anchor = anchors[interludes[index].id] else { continue }
-                if abs(interludes[index].phaseAnchor.timeIntervalSince(anchor)) > 1 {
-                    interludes[index].phaseAnchor = anchor
-                }
-            }
         }
     }
 
@@ -838,12 +824,11 @@ private struct InterludeCard: View {
             .fill(interlude.tint.opacity(0.22))
             .frame(height: 6)
             .overlay(alignment: .leading) {
-                GeometryReader { proxy in
-                    Capsule()
-                        .fill(DaylightTheme.detailColor(interlude.tint, for: colorScheme))
-                        .frame(width: max(0, proxy.size.width * progress.fraction))
-                }
+                Capsule()
+                    .fill(DaylightTheme.detailColor(interlude.tint, for: colorScheme))
+                    .scaleEffect(x: progress.fraction, y: 1, anchor: .leading)
             }
+            .clipShape(Capsule())
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Time until next interlude")
             .accessibilityValue(InterludeSchedule.clock(progress.remaining))

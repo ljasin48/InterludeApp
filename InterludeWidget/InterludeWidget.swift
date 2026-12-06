@@ -243,9 +243,16 @@ struct InterludeWidgetEntryView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
+    private var listedInterludes: [WidgetInterlude] {
+        if family == .systemMedium {
+            return Array(visibleInterludes.prefix(3))
+        }
+        return visibleInterludes
+    }
+
     private var fittedRows: some View {
         VerticalFit(spacing: 8) {
-            ForEach(visibleInterludes) { interlude in
+            ForEach(listedInterludes) { interlude in
                 row(interlude)
             }
         }
@@ -303,12 +310,11 @@ struct InterludeWidgetEntryView: View {
             .fill(tint(interlude.tintName).opacity(0.22))
             .frame(height: 6)
             .overlay(alignment: .leading) {
-                GeometryReader { proxy in
-                    Capsule()
-                        .fill(barColor(interlude.tintName))
-                        .frame(width: max(0, proxy.size.width * interlude.fillFraction(at: entry.date)))
-                }
+                Capsule()
+                    .fill(barColor(interlude.tintName))
+                    .scaleEffect(x: interlude.fillFraction(at: entry.date), y: 1, anchor: .leading)
             }
+            .clipShape(Capsule())
             .accessibilityHidden(true)
     }
 
