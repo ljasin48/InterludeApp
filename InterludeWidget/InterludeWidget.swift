@@ -88,10 +88,21 @@ struct WidgetInterlude: Decodable, Identifiable {
         let interval = TimeInterval(max(repeatMinutes, 1) * 60)
         let alwaysOn = activeWeekdays.count == 7 && activeStartMinutes == activeEndMinutes
         if alwaysOn, let startMinute {
-            return Self.nextClockMinute(startMinute, after: earliest, calendar: calendar)
+            return Self.nextAlignedFire(
+                startMinute: startMinute,
+                intervalMinutes: repeatMinutes,
+                after: earliest,
+                calendar: calendar
+            )
         }
-        var next = startMinute.map { Self.nextClockMinute($0, after: earliest, calendar: calendar) }
-            ?? Self.nextPhaseFire(anchor: phaseAnchor, interval: interval, after: earliest)
+        var next = startMinute.map {
+            Self.nextAlignedFire(
+                startMinute: $0,
+                intervalMinutes: repeatMinutes,
+                after: earliest,
+                calendar: calendar
+            )
+        } ?? Self.nextPhaseFire(anchor: phaseAnchor, interval: interval, after: earliest)
         if alwaysOn { return next }
         for _ in 0..<20_000 {
             if isInsideWindow(at: next, calendar: calendar) { return next }
@@ -150,6 +161,43 @@ struct WidgetInterlude: Decodable, Identifiable {
         let elapsed = date.timeIntervalSince(anchor)
         let steps = Int(elapsed / interval) + 1
         return anchor.addingTimeInterval(interval * Double(max(steps, 1)))
+    }
+
+    private static func nextAlignedFire(
+        startMinute: Int,
+        intervalMinutes: Int,
+        after date: Date,
+        calendar: Calendar
+    ) -> Date {
+        let interval = max(intervalMinutes, 1)
+        if 1440 % interval == 0 {
+            return nextGridFire(startMinute: startMinute, intervalMinutes: interval, after: date, calendar: calendar)
+        }
+        return nextClockMinute(startMinute, after: date, calendar: calendar)
+    }
+
+    private static func nextGridFire(
+        startMinute: Int,
+        intervalMinutes: Int,
+        after date: Date,
+        calendar: Calendar
+    ) -> Date {
+        let startMinute = min(59, max(0, startMinute))
+        let interval = max(intervalMinutes, 1)
+        var day = calendar.startOfDay(for: date)
+        for _ in 0..<3 {
+            var step = 0
+            while true {
+                let total = startMinute + step * interval
+                guard let fire = calendar.date(byAdding: .minute, value: total, to: day) else { break }
+                if fire > date { return fire }
+                if total >= 1440 + startMinute { break }
+                step += 1
+                if step > 2_000 { break }
+            }
+            day = calendar.date(byAdding: .day, value: 1, to: day) ?? day.addingTimeInterval(86_400)
+        }
+        return date.addingTimeInterval(TimeInterval(interval * 60))
     }
 
     private static func nextClockMinute(_ minute: Int, after date: Date, calendar: Calendar) -> Date {

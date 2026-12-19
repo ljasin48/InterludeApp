@@ -1,8 +1,10 @@
 import SwiftUI
 #if os(iOS)
 import UIKit
+import UserNotifications
 #elseif os(macOS)
 import AppKit
+import UserNotifications
 #endif
 
 extension Notification.Name {
@@ -44,7 +46,29 @@ final class InterludeQuickAction {
 }
 
 #if os(iOS)
-final class InterludeAppDelegate: NSObject, UIApplicationDelegate {
+final class InterludeAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+    func application(
+        _ application: UIApplication,
+        didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+    ) -> Bool {
+        UNUserNotificationCenter.current().delegate = self
+        InterludeNotifications.prepare()
+        InterludeBackgroundRefresh.register()
+        return true
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse
+    ) async {
+        let identifier = response.actionIdentifier
+        let rawID = response.notification.request.content.userInfo[InterludeNotifications.interludeIDKey] as? String
+        guard let rawID, let interludeID = UUID(uuidString: rawID) else { return }
+        await MainActor.run {
+            InterludeNotifications.handleSnoozeAction(identifier, interludeID: interludeID)
+        }
+    }
+
     func application(
         _ application: UIApplication,
         configurationForConnecting connectingSceneSession: UISceneSession,
@@ -88,7 +112,24 @@ final class InterludeSceneDelegate: NSObject, UIWindowSceneDelegate {
 #endif
 
 #if os(macOS)
-final class InterludeMacDelegate: NSObject, NSApplicationDelegate {
+final class InterludeMacDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        UNUserNotificationCenter.current().delegate = self
+        InterludeNotifications.prepare()
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse
+    ) async {
+        let identifier = response.actionIdentifier
+        let rawID = response.notification.request.content.userInfo[InterludeNotifications.interludeIDKey] as? String
+        guard let rawID, let interludeID = UUID(uuidString: rawID) else { return }
+        await MainActor.run {
+            InterludeNotifications.handleSnoozeAction(identifier, interludeID: interludeID)
+        }
+    }
+
     func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
         let menu = NSMenu()
         let item = NSMenuItem(title: "Add new interlude", action: #selector(addInterlude(_:)), keyEquivalent: "")
