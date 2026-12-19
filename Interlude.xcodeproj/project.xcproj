@@ -14,6 +14,18 @@
     { "path": "InterludeWidgetExtension.entitlements" },
     {
       "kind": "folder",
+      "path": "Shared",
+      "target-membership": [
+        "Interlude",
+      ],
+    }, {
+      "kind": "folder",
+      "path": "InterludeTests",
+      "target-membership": [
+        "InterludeTests",
+      ],
+    }, {
+      "kind": "folder",
       "path": "Interlude",
       "target-membership": [
         "Interlude",
@@ -53,6 +65,7 @@
       "children": [
         { "path": "<PRODUCTS>/Interlude.app", "id": "000000000000000000000120", "type": "wrapper.application", "index": false },
         { "path": "<PRODUCTS>/InterludeWidgetExtension.appex", "id": "B90F297630AA5BB500A30D15", "type": "wrapper.app-extension", "index": false, "target-membership": [ { "build-phase": "Interlude/copy/Embed Foundation Extensions", "header-preservation": "remove-on-copy" } ] },
+        { "path": "<PRODUCTS>/InterludeTests.xctest", "id": "D10F297630AA5BB500A30D17", "type": "wrapper.cfbundle", "index": false },
       ],
     },
   ],
@@ -164,6 +177,33 @@
         "SWIFT_VERSION": "5.0",
         "TARGETED_DEVICE_FAMILY": "1,2,7",
         "XROS_DEPLOYMENT_TARGET": "27.2",
+      },
+    }, {
+      "name": "InterludeTests",
+      "id": "D10F297530AA5BB500A30D17",
+      "product": "Products/InterludeTests.xctest",
+      "product-type": "bundle.unit-test",
+      "dependencies": [
+        "Interlude",
+      ],
+      "build-phases": [
+        "compile-sources",
+        "frameworks",
+      ],
+      "build-settings": {
+        "BUNDLE_LOADER": "$(TEST_HOST)",
+        "CODE_SIGN_STYLE": "Automatic",
+        "CURRENT_PROJECT_VERSION": "1",
+        "DEVELOPMENT_TEAM": "HZMFVJ4B45",
+        "GENERATE_INFOPLIST_FILE": "YES",
+        "IPHONEOS_DEPLOYMENT_TARGET": "27.2",
+        "PRODUCT_BUNDLE_IDENTIFIER": "com.loganjasin.InterludeTests",
+        "PRODUCT_NAME": "$(TARGET_NAME)",
+        "SDKROOT": "iphoneos",
+        "SUPPORTED_PLATFORMS": "iphoneos iphonesimulator",
+        "SWIFT_VERSION": "5.0",
+        "TARGETED_DEVICE_FAMILY": "1,2",
+        "TEST_HOST": "$(BUILT_PRODUCTS_DIR)/Interlude.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Interlude",
       },
     },
   ],

@@ -288,7 +288,11 @@ struct InterludeConfiguration: View {
         guard let minute = interlude.startMinute else {
             return "\(every), starting now"
         }
-        let next = InterludeSchedule.nextClockMinute(minute, after: Date())
+        let next = InterludeSchedule.nextAlignedFire(
+            startMinute: minute,
+            intervalMinutes: interlude.repeatMinutes,
+            after: Date()
+        )
         let time = next.formatted(date: .omitted, time: .shortened)
         return "\(every), starting at \(time)"
     }

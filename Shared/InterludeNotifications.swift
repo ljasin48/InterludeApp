@@ -2,31 +2,61 @@ import Foundation
 import UserNotifications
 
 enum InterludeNotifications {
+    static let categoryIdentifier = "interlude.reminder"
+    static let snoozeHourAction = "interlude.snooze.hour"
+    static let snoozeTodayAction = "interlude.snooze.today"
+    static let interludeIDKey = "interludeID"
+    /// Leave a few of iOS's 64 pending slots free.
+    static let pendingBudget = 60
+
+    static func prepare() {
+        let hour = UNNotificationAction(identifier: snoozeHourAction, title: "Snooze for 1 hour", options: [])
+        let today = UNNotificationAction(identifier: snoozeTodayAction, title: "Snooze for today", options: [])
+        let category = UNNotificationCategory(
+            identifier: categoryIdentifier,
+            actions: [hour, today],
+            intentIdentifiers: [],
+            options: []
+        )
+        UNUserNotificationCenter.current().setNotificationCategories([category])
+        requestAccess()
+    }
+
     static func requestAccess() {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
 
+    static func syncFromStore(completion: (() -> Void)? = nil) {
+        sync(InterludeLibraryStore.loadInterludes(), completion: completion)
+    }
+
     /// Repeating notifications for interludes that are always on. A weekday or time window gets individual notifications inside that window. Snoozed interludes resume when the snooze ends.
-    static func sync(_ interludes: [SavedInterlude]) {
+    static func sync(_ interludes: [SavedInterlude], completion: (() -> Void)? = nil) {
         if interludes.contains(where: \.isEnabled) {
             requestAccess()
         }
         let center = UNUserNotificationCenter.current()
         let now = Date()
-        let slots = max(1, 48 / max(interludes.filter(\.isEnabled).count, 1))
         center.getPendingNotificationRequests { requests in
             let pending = requests.filter { $0.identifier.hasPrefix("interlude.") }
             var keep: Set<String> = []
-            for interlude in interludes where interlude.isEnabled {
-                schedule(interlude, now: now, slots: slots, pending: pending, keep: &keep, center: center)
+            let enabled = interludes.filter(\.isEnabled)
+            var remaining = pendingBudget
+            for (index, interlude) in enabled.enumerated() {
+                let leftover = enabled.count - index
+                let slots = max(1, remaining / leftover)
+                let used = schedule(interlude, now: now, slots: slots, pending: pending, keep: &keep, center: center)
+                remaining = max(0, remaining - used)
             }
             let stale = pending.map(\.identifier).filter { !keep.contains($0) }
             if !stale.isEmpty {
                 center.removePendingNotificationRequests(withIdentifiers: stale)
             }
+            completion?()
         }
     }
 
+    @discardableResult
     private static func schedule(
         _ interlude: SavedInterlude,
         now: Date,
@@ -34,7 +64,7 @@ enum InterludeNotifications {
         pending: [UNNotificationRequest],
         keep: inout Set<String>,
         center: UNUserNotificationCenter
-    ) {
+    ) -> Int {
         let intervalMinutes = max(interlude.repeatMinutes, 1)
         let interval = TimeInterval(intervalMinutes * 60)
         let identifier = identifier(for: interlude.id)
@@ -42,17 +72,14 @@ enum InterludeNotifications {
             let earliest = interlude.isSnoozed(at: now) ? (interlude.snoozedUntil ?? now) : now
             let fires = interlude.upcomingActiveFires(after: earliest, count: slots)
             scheduleFires(fires, for: interlude, identifier: identifier, pending: pending, keep: &keep, center: center)
-            return
+            return fires.count
         }
         if let startMinute = interlude.startMinute {
             let earliest = interlude.isSnoozed(at: now) ? (interlude.snoozedUntil ?? now) : now
-            let startAt = InterludeSchedule.nextClockMinute(startMinute, after: earliest)
             let marks = InterludeSchedule.dailyMarks(intervalMinutes: intervalMinutes, startMinute: startMinute)
-            let marksMatchStart = marks.flatMap { InterludeSchedule.soonest($0, after: earliest) }
-                .map { abs($0.timeIntervalSince(startAt)) < 2 } ?? false
-            if !interlude.isSnoozed(at: now), let marks, marks.count <= slots, marksMatchStart {
-                scheduleMarks(marks, for: interlude, identifier: identifier, pending: pending, keep: &keep, center: center)
-                return
+            if !interlude.isSnoozed(at: now), let marks, marks.count <= slots {
+                scheduleMarks(marks, for: interlude, identifier: identifier, now: now, pending: pending, keep: &keep, center: center)
+                return marks.count
             }
             let fires = InterludeSchedule.upcomingFires(
                 startMinute: startMinute,
@@ -61,19 +88,20 @@ enum InterludeNotifications {
                 count: slots
             )
             scheduleFires(fires, for: interlude, identifier: identifier, pending: pending, keep: &keep, center: center)
-            return
+            return fires.count
         }
 
         guard interlude.isSnoozed(at: now), let until = interlude.snoozedUntil else {
             if let existing = pending.first(where: { $0.identifier == identifier }),
-               matchesRepeating(existing, name: interlude.name, body: "", seconds: interval) {
+               matchesRepeating(existing, interlude: interlude, seconds: interval),
+               (existing.trigger as? UNTimeIntervalNotificationTrigger)?.nextTriggerDate().map({ $0 > now }) ?? false {
                 keep.insert(identifier)
-                return
+                return 1
             }
-            let trigger = UNTimeIntervalNotificationTrigger(timeInterval: interval, repeats: true)
+            let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(interval, 60), repeats: true)
             center.add(UNNotificationRequest(identifier: identifier, content: content(for: interlude), trigger: trigger))
             keep.insert(identifier)
-            return
+            return 1
         }
 
         var next = until
@@ -85,12 +113,14 @@ enum InterludeNotifications {
             fires.append(next.addingTimeInterval(interval * Double(index)))
         }
         scheduleFires(fires, for: interlude, identifier: identifier, pending: pending, keep: &keep, center: center)
+        return fires.count
     }
 
     private static func scheduleMarks(
         _ marks: [InterludeSchedule.ClockMark],
         for interlude: SavedInterlude,
         identifier: String,
+        now: Date,
         pending: [UNNotificationRequest],
         keep: inout Set<String>,
         center: UNUserNotificationCenter
@@ -98,7 +128,8 @@ enum InterludeNotifications {
         for mark in marks {
             let id = markIdentifier(identifier, mark: mark)
             if let existing = pending.first(where: { $0.identifier == id }),
-               matchesMark(existing, mark: mark, name: interlude.name, body: "") {
+               matchesMark(existing, mark: mark, interlude: interlude),
+               (existing.trigger as? UNCalendarNotificationTrigger)?.nextTriggerDate().map({ $0 > now }) ?? false {
                 keep.insert(id)
                 continue
             }
@@ -126,7 +157,7 @@ enum InterludeNotifications {
         for (index, fire) in fires.enumerated() {
             let id = "\(identifier).\(index)"
             if let existing = pending.first(where: { $0.identifier == id }),
-               matchesFire(existing, at: fire, name: interlude.name, body: "") {
+               matchesFire(existing, at: fire, interlude: interlude) {
                 keep.insert(id)
                 continue
             }
@@ -144,42 +175,68 @@ enum InterludeNotifications {
         return "\(identifier).m\(mark.minute)"
     }
 
-    private static func matchesMark(_ request: UNNotificationRequest, mark: InterludeSchedule.ClockMark, name: String, body: String) -> Bool {
+    private static func matchesMark(_ request: UNNotificationRequest, mark: InterludeSchedule.ClockMark, interlude: SavedInterlude) -> Bool {
         guard let trigger = request.trigger as? UNCalendarNotificationTrigger, trigger.repeats else { return false }
         let components = trigger.dateComponents
         return components.hour == mark.hour
             && components.minute == mark.minute
-            && request.content.title == name
-            && request.content.body == body
+            && matchesContent(request, interlude: interlude)
     }
 
-    private static func matchesRepeating(_ request: UNNotificationRequest, name: String, body: String, seconds: TimeInterval) -> Bool {
+    private static func matchesRepeating(_ request: UNNotificationRequest, interlude: SavedInterlude, seconds: TimeInterval) -> Bool {
         guard let trigger = request.trigger as? UNTimeIntervalNotificationTrigger else { return false }
         return trigger.repeats
             && abs(trigger.timeInterval - seconds) < 1.5
-            && request.content.title == name
-            && request.content.body == body
+            && matchesContent(request, interlude: interlude)
     }
 
-    private static func matchesFire(_ request: UNNotificationRequest, at fire: Date, name: String, body: String) -> Bool {
+    private static func matchesFire(_ request: UNNotificationRequest, at fire: Date, interlude: SavedInterlude) -> Bool {
         guard let trigger = request.trigger as? UNTimeIntervalNotificationTrigger,
               !trigger.repeats,
               let upcoming = trigger.nextTriggerDate() else {
             return false
         }
         return abs(upcoming.timeIntervalSince(fire)) < 2
-            && request.content.title == name
-            && request.content.body == body
+            && matchesContent(request, interlude: interlude)
+    }
+
+    private static func matchesContent(_ request: UNNotificationRequest, interlude: SavedInterlude) -> Bool {
+        request.content.title == interlude.name
+            && request.content.body == ""
+            && request.content.categoryIdentifier == categoryIdentifier
+            && (request.content.userInfo[interludeIDKey] as? String) == interlude.id.uuidString
     }
 
     private static func content(for interlude: SavedInterlude) -> UNMutableNotificationContent {
         let content = UNMutableNotificationContent()
         content.title = interlude.name
         content.sound = .default
+        content.categoryIdentifier = categoryIdentifier
+        content.userInfo = [interludeIDKey: interlude.id.uuidString]
         return content
     }
 
-    private static func identifier(for id: UUID) -> String {
+    static func identifier(for id: UUID) -> String {
         "interlude.\(id.uuidString)"
     }
+
+    static func handleSnoozeAction(_ identifier: String, interludeID: UUID, at date: Date = Date()) {
+        var interludes = InterludeLibraryStore.loadInterludes()
+        guard let index = interludes.firstIndex(where: { $0.id == interludeID }) else { return }
+        switch identifier {
+        case snoozeHourAction:
+            interludes[index].snooze(.oneHour, at: date)
+        case snoozeTodayAction:
+            interludes[index].snooze(.restOfToday, at: date)
+        default:
+            return
+        }
+        InterludeLibraryStore.save(interludes)
+        sync(interludes)
+        NotificationCenter.default.post(name: .interludeLibraryDidChange, object: nil)
+    }
+}
+
+extension Notification.Name {
+    static let interludeLibraryDidChange = Notification.Name("com.loganjasin.Interlude.libraryDidChange")
 }
